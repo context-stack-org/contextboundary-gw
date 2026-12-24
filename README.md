@@ -1,6 +1,6 @@
 # contextboundary-gw
 
-[![PR gate](https://github.com/kannanokannan/contextboundary-gw/actions/workflows/pr-gate.yml/badge.svg?branch=main)](https://github.com/kannanokannan/contextboundary-gw/actions/workflows/pr-gate.yml)
+[![PR gate](https://github.com/context-stack-org/contextboundary-gw/actions/workflows/pr-gate.yml/badge.svg?branch=main)](https://github.com/context-stack-org/contextboundary-gw/actions/workflows/pr-gate.yml)
 
 `contextboundary-gw` is a self-hosted MCP gateway that applies deterministic, compiled policy to tool discovery, invocation, and outbound data flow. No model is in the runtime enforcement path.
 
@@ -13,7 +13,7 @@ R7 is a designed deterministic divergence: envelope-drift counting replaces sema
 The test suite runs locally. It does not require a deployed Worker or any network access after `git clone` and `npm ci`.
 
 ```bash
-git clone https://github.com/kannanokannan/contextboundary-gw.git
+git clone https://github.com/context-stack-org/contextboundary-gw.git
 cd contextboundary-gw
 npm ci
 
@@ -31,7 +31,7 @@ npm run test:server-discover
 ```
 
 ```powershell
-git clone https://github.com/kannanokannan/contextboundary-gw.git
+git clone https://github.com/context-stack-org/contextboundary-gw.git
 Set-Location contextboundary-gw
 npm ci
 
@@ -104,7 +104,7 @@ See [`audit/verify-receipt.mjs`](audit/verify-receipt.mjs) and the runnable [AMS
 
 ## Specifications and related projects
 
-- [ContextBoundary](https://github.com/kannanokannan/ContextBoundary)
-- [Boundary Policy Schema](https://github.com/kannanokannan/ContextBoundary/blob/main/boundary-policy-spec.md)
-- [Boundary Conformance Scenarios](https://github.com/kannanokannan/ContextBoundary/blob/main/boundary-conformance-scenarios.md)
-- [Runtime maturity ladder](https://github.com/kannanokannan/ContextBoundary/blob/main/maturity-ladder.md)
+- [ContextBoundary](https://github.com/context-stack-org/ContextBoundary)
+- [Boundary Policy Schema](https://github.com/context-stack-org/ContextBoundary/blob/main/boundary-policy-spec.md)
+- [Boundary Conformance Scenarios](https://github.com/context-stack-org/ContextBoundary/blob/main/boundary-conformance-scenarios.md)
+- [Runtime maturity ladder](https://github.com/context-stack-org/ContextBoundary/blob/main/maturity-ladder.md)

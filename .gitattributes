@@ -1,0 +1,12 @@
+# Store and check out text with LF on every platform.
+* text=auto eol=lf
+
+# Keep common binary files byte-for-byte.
+*.[pP][nN][gG] binary
+*.[jJ][pP][gG] binary
+*.[jJ][pP][eE][gG] binary
+*.[iI][cC][oO] binary
+*.[wW][oO][fF][fF] binary
+*.[wW][oO][fF][fF]2 binary
+*.[pP][dD][fF] binary
+*.[zZ][iI][pP] binary

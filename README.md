@@ -59,7 +59,7 @@ npm run test:server-discover
 | `test:interception` | 93 assertions for discovery, invocation, response interception and router closure | Local Worker and local spy upstream |
 | `test:receipts` | 10 assertions for chained receipts and public-key verification | Node-only |
 | `test:intent-envelope` | 28 assertions for frozen declared-intent envelopes | Local Worker |
-| `test:r4` | 14 assertions for MODIFY and DEFER outcomes | Local Worker and local spy upstream |
+| `test:r4` | MODIFY and DEFER outcomes, and action-budget regressions | Local Worker and local spy upstream |
 | `test:r6` | 17 assertions for agent signatures, rotation, replay, and public-key verification | Local Worker |
 | `test:r8` | 10 assertions for OpenTelemetry export | Node-only with a local collector |
 | `test:server-discover` | 15 assertions for locally-answered, policy-filtered discovery | Local Worker and local spy upstream |

@@ -54,7 +54,8 @@ npm run test:server-discover
 
 | Suite | Coverage | Local execution |
 | --- | --- | --- |
-| `test:conformance` | 65 scenarios: 49 policy (R1–R5), 11 audit, 5 mediation | Local Worker |
+| `test:conformance` | 65 P-STRICT scenarios and 18 optional P-SESSION sequence scenarios | Two isolated local Workers |
+| `test:session-rules` | P-SESSION sequence scenarios alone | Local Worker |
 | `test:interception` | 93 assertions for discovery, invocation, response interception and router closure | Local Worker and local spy upstream |
 | `test:receipts` | 10 assertions for chained receipts and public-key verification | Node-only |
 | `test:intent-envelope` | 28 assertions for frozen declared-intent envelopes | Local Worker |
@@ -62,6 +63,8 @@ npm run test:server-discover
 | `test:r6` | 17 assertions for agent signatures, rotation, replay, and public-key verification | Local Worker |
 | `test:r8` | 10 assertions for OpenTelemetry export | Node-only with a local collector |
 | `test:server-discover` | 15 assertions for locally-answered, policy-filtered discovery | Local Worker and local spy upstream |
+
+Optional session rules use a deployment-bound policy and an open session. The P-SESSION fixture covers ordered capability pairs, deferred resumption, and replay of a recorded trigger. The gateway can raise an approval obligation or deny the later action. The rules operate on capability IDs in one session.
 
 ## Version 2.0.0: breaking changes
 

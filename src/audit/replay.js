@@ -6,6 +6,16 @@ export function replayDecision(event, artifact) {
   const inputs = event.replay_inputs;
   const result = (decision, rule_id) => ({ decision, rule_id });
   if (event.rule_id === "E1") return null; // Cryptographic, not policy replay.
+  if (event.reason === "session_sequence") {
+    if (action?.type === "deferred.resume") return null;
+    const trigger = inputs?.session_trigger;
+    if (!event.session_rule_id || !action?.capability || !Number.isInteger(trigger?.seq) || trigger.seq < 0
+        || typeof trigger.capability !== "string") return null;
+    const rule = artifact.session_rules?.find(({ id }) => id === event.session_rule_id);
+    if (action.type !== "invoke" || !rule?.first.includes(trigger.capability) || !rule.then.includes(action.capability))
+      return result(null, "R3");
+    return result(rule.outcome, "R3");
+  }
   if (action?.type === "continuity" || !inputs || !action || event.decision === "modify" || event.decision === "defer"
       || action.type === "deferred.resume" || action.type === "session" || event.envelope_failing_dimension && event.envelope_failing_dimension !== "base_policy") return null;
   if (!identity) return result("deny", "R1");
@@ -42,6 +52,7 @@ export function authorityPath(event) {
     agent_id: event.agent_id, accountable_owner: event.accountable_owner,
     tier_in_force: event.tier_in_force, action: event.action, decision: event.decision,
     rule_id: event.rule_id, reason: event.reason, egress_tier_seen: event.egress_tier_seen,
-    detector_id: event.detector_id
+    detector_id: event.detector_id,
+    ...(event.session_rule_id ? { session_rule_id: event.session_rule_id } : {})
   };
 }

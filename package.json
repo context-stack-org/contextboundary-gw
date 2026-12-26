@@ -1,6 +1,6 @@
 {
   "name": "contextboundary-gw",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "ContextBoundary MCP gateway with compiled policy enforcement.",
@@ -10,6 +10,7 @@
     "dev": "npx wrangler dev",
     "test": "node test/conformance/run.mjs",
     "test:conformance": "node test/conformance/local.mjs",
+    "test:session-rules": "node test/conformance/session.mjs",
     "test:interception": "node test/interception/run.mjs",
     "test:receipts": "node test/receipts/run.mjs",
     "test:intent-envelope": "node test/intent-envelope/run.mjs",
@@ -22,7 +23,7 @@
   },
   "dependencies": {
     "@open-policy-agent/opa-wasm": "^1.10.0",
-    "yaml": "^2.9.0"
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "wrangler": "4.177.0"

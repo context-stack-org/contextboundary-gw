@@ -52,7 +52,8 @@ const data = {
       zone_protection: requiredOrdinal(egressProtection, endpoint.zone, `endpoint ${endpoint.id}`)
     }
   ])),
-  audit: policy.audit
+  audit: policy.audit,
+  ...(policy.session_rules ? { session_rules: policy.session_rules } : {})
 };
 
 await rm(buildDir, { recursive: true, force: true });
@@ -101,6 +102,22 @@ function validatePolicy(value) {
       if (!key?.key_id || key?.public_jwk?.kty !== "OKP" || key?.public_jwk?.crv !== "Ed25519" || typeof key?.public_jwk?.x !== "string" || Object.hasOwn(key.public_jwk, "d")) {
         throw new Error(`Identity ${identity.id} has an invalid Ed25519 public key record`);
       }
+    }
+  }
+  if (Object.hasOwn(value, "session_rules")) {
+    if (!Array.isArray(value.session_rules)) throw new Error("session_rules must be an array");
+    const ids = new Set();
+    const capabilities = new Set(value.capabilities.map(({ id }) => id));
+    for (const rule of value.session_rules) {
+      if (typeof rule?.id !== "string" || !rule.id.trim() || ids.has(rule.id))
+        throw new Error("session_rules requires unique non-empty rule IDs");
+      ids.add(rule.id);
+      for (const field of ["first", "then"]) {
+        if (!Array.isArray(rule[field]) || !rule[field].length || rule[field].some(id => !capabilities.has(id)))
+          throw new Error("session_rules requires non-empty lists of declared capabilities");
+      }
+      if (!Object.hasOwn(rule, "outcome")) rule.outcome = "step_up";
+      if (!["step_up", "deny"].includes(rule.outcome)) throw new Error("session_rules outcome must be step_up or deny");
     }
   }
   const transforms = value.remediation?.transforms ?? [];

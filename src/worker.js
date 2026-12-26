@@ -7,16 +7,15 @@ import {
 import policyData from "./policy/generated/data.json";
 import { createSealedReceipt, policyArtifactHash } from "./audit/receipts.js";
 import { canonicalize, hashIntentEnvelope, hmacSha256Hex, sha256Hex } from "./intent/canonical.js";
-import { evaluateIntentEnvelope } from "./intent/envelope.js";
 import { gatewayKeyMaterial } from "./identity/gateway-key.js";
 import { verifyAgentSignature, toBase64Url } from "./identity/signatures.js";
-import { applyDeclaredTransform, declaredTransforms, deferredCondition, resumeAction } from "./r4/transforms.js";
+import { applyDeclaredTransform, declaredTransforms } from "./r4/transforms.js";
 import { exportOtlpReceipt } from "./r8/otel.js";
 export { IntentSession } from "./intent/session.js";
 
 const DEFAULT_UPSTREAM_MCP_URL = "https://mcp.context-stack.org/mcp";
 const SUPPORTED_MCP_VERSIONS = ["2026-07-28"];
-const GATEWAY_SERVER_INFO = { name: "contextboundary-gw", version: "1.1.0" };
+const GATEWAY_SERVER_INFO = { name: "contextboundary-gw", version: "2.2.0" };
 
 export default {
   async fetch(request, env, ctx) {
@@ -206,20 +205,13 @@ async function handleDeferredResume(message, headers, env, ctx) {
   if (!agentAuth.ok) {
     result = authOrEnvelopeFailure(identity, agentAuth.reason);
   } else {
-    const record = await intentSession(env, sessionId).deferred(resumeToken);
-    const ownedPending = record && record.identity_id === identityId && record.status === "pending";
-    const action = ownedPending ? resumeAction(record, condition) : null;
-    if (!ownedPending) {
-      result = { ...closedEnvelopeResult(identity, "deferred_record_unavailable"), rule_id: "R4", reason: "deferred_record_unavailable", resume_token: resumeToken };
-    } else if (!action) {
-      result = { ...closedEnvelopeResult(identity, "resume_condition_unmet"), rule_id: "R4", reason: "resume_condition_unmet", resume_token: resumeToken };
-      r4Context = { resume_token: resumeToken, resulting_action_hash: await sha256Hex(canonicalize(record.action)) };
+    const resumed = await intentSession(env, sessionId).resume({ resumeToken, identityId, condition });
+    r4Context = resumed.r4Context ?? r4Context;
+    if (resumed.ok) {
+      result = { ...resumed.result, session_trace: resumed.prior_action_trace };
+      envelopeContext = resumed;
     } else {
-      const baseResult = await evaluateBoundary(identityId, action, await readIntentSession(env, sessionId));
-      const resumed = await intentSession(env, sessionId).resume({ resumeToken, identityId, action, baseResult, capability: capabilityRecord(action.capability) });
-      result = resumed.ok ? resumed.result : { ...closedEnvelopeResult(identity, resumed.reason), rule_id: "R4", reason: resumed.reason, resume_token: resumeToken };
-      if (resumed.ok) envelopeContext = resumed;
-      r4Context = { resume_token: resumeToken, resulting_action_hash: await sha256Hex(canonicalize(action)) };
+      result = { ...closedEnvelopeResult(identity, resumed.reason), rule_id: "R4", reason: resumed.reason, resume_token: resumeToken };
     }
   }
   const policyHash = await policyArtifactHash(policyData);
@@ -243,7 +235,7 @@ async function handleToolCall(message, headers, env, ctx) {
   };
   const sessionId = headers.get("mcp-session-id") ?? undefined;
   const invoke = await evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, false);
-  if (invoke.result.decision !== "allow") {
+  if (!["allow", "modify"].includes(invoke.result.decision)) {
     emitAudit(env, invoke.audit, invoke.receipt, ctx);
     return jsonRpcResult(message.id ?? null, { ...invoke.result, audit: invoke.audit, receipt: invoke.receipt });
   }
@@ -399,9 +391,8 @@ async function authorizedDiscoveryCapabilities(headers, env) {
   const agentAuth = await authenticateAgentAction(identity, { type: "discover" }, headers, env, sessionId);
   if (!agentAuth.ok) return [];
 
-  const sessionContext = await readIntentSession(env, sessionId);
+  const sessionContext = await intentSession(env, sessionId).snapshot();
   if (!sessionContext.ok) return [];
-
   const discovery = await evaluateBoundary(identityId, { type: "discover" }, sessionContext);
   if (discovery.decision !== "allow") return [];
 
@@ -416,17 +407,21 @@ async function authorizedDiscoveryCapabilities(headers, env) {
 async function evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, emit = true) {
   const identity = identityRecord(identityId);
   const agentAuth = await authenticateAgentAction(identity, action, headers, env, sessionId);
-  const sessionContext = agentAuth.ok && sessionId ? await readIntentSession(env, sessionId) : null;
   let result;
   let envelopeContext = null;
   let executionAction = action;
   let r4Context = null;
   if (!agentAuth.ok) {
     result = authOrEnvelopeFailure(identity, agentAuth.reason);
-  } else if (sessionId && !sessionContext?.ok) {
-    result = closedEnvelopeResult(identity, sessionContext?.reason ?? "no_envelope");
   } else {
-    ({ result, envelopeContext, executionAction, r4Context } = await evaluateAuthorizedAction(identityId, identity, action, env, sessionId, sessionContext));
+    const decided = await intentSession(env, sessionId).decide({ identityId, action });
+    if (!decided.ok) result = closedEnvelopeResult(identity, decided.reason);
+    else {
+      result = { ...decided.result, session_trace: decided.prior_action_trace, envelope_drift_review: decided.envelope_drift_review };
+      envelopeContext = decided;
+      executionAction = decided.executionAction ?? action;
+      r4Context = decided.r4Context ?? null;
+    }
   }
   const policyHash = await policyArtifactHash(policyData);
   const auditChain = result.audit_steps
@@ -437,51 +432,6 @@ async function evaluateAndAudit(identityId, action, env, sessionId, headers, ctx
 
   if (emit) for (const record of auditChain ?? [audit]) emitAudit(env, record, receipt, ctx);
   return { result, audit, auditChain, receipt, envelopeContext, executionAction, agentAuth, r4Context };
-}
-
-async function evaluateAuthorizedAction(identityId, identity, action, env, sessionId, sessionContext) {
-  let result;
-  let envelopeContext = null;
-  let executionAction = action;
-  let r4Context = null;
-  const baseResult = await evaluateBoundary(identityId, action, sessionContext ?? {});
-  if (sessionId) {
-    const capability = capabilityRecord(action.capability);
-    const preview = evaluateIntentEnvelope({ envelope: sessionContext.envelope, priorActionTrace: sessionContext.prior_action_trace, action, baseResult, capability }).result;
-    let decided = null;
-    if (preview.decision === "deny") {
-      for (const transform of declaredTransforms(preview)) {
-        const transformed = await applyDeclaredTransform(action, transform);
-        if (!transformed) continue;
-        const transformedBase = await evaluateBoundary(identityId, transformed.action, sessionContext);
-        const candidate = await intentSession(env, sessionId).decide({ action: transformed.action, baseResult: transformedBase, capability: capabilityRecord(transformed.action.capability) });
-        if (candidate.ok && candidate.result.decision === "allow") {
-          decided = candidate;
-          executionAction = transformed.action;
-          r4Context = transformed;
-          result = { ...candidate.result, decision: "modify", rule_id: "R4", reason: "transform_applied", transform_id: transformed.transform_id, original_action_hash: transformed.original_action_hash, resulting_action_hash: transformed.resulting_action_hash };
-          break;
-        }
-      }
-    }
-    if (!decided && preview.decision === "allow" && deferredCondition(action)) {
-      decided = await intentSession(env, sessionId).defer({ action, baseResult, capability, identityId, deferRule: deferredCondition(action) });
-      if (decided.ok) {
-        result = decided.result;
-        r4Context = { resume_token: result.resume_token, defer_reason: result.defer_reason };
-      }
-    }
-    if (!decided) decided = await intentSession(env, sessionId).decide({ action, baseResult, capability });
-    if (!decided.ok) result = closedEnvelopeResult(identity, decided.reason);
-    else if (!result) result = decided.result;
-    if (decided.ok) {
-      envelopeContext = decided;
-      result = { ...result, session_trace: decided.prior_action_trace, envelope_drift_review: decided.envelope_drift_review };
-    }
-  } else {
-    result = baseResult;
-  }
-  return { result, envelopeContext, executionAction, r4Context };
 }
 
 async function createReceipt(identity, action, result, policyHash, env, sessionId, envelopeContext = null, agentAuth = null, r4Context = null, derivedEgress = null) {
@@ -502,11 +452,6 @@ async function createReceipt(identity, action, result, policyHash, env, sessionI
     r4Context,
     derivedEgress
   });
-}
-
-async function readIntentSession(env, sessionId) {
-  if (!env?.INTENT_SESSIONS) return { ok: false, reason: "no_envelope" };
-  return intentSession(env, sessionId).snapshot();
 }
 
 function intentSession(env, sessionId) {

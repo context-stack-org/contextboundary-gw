@@ -1,0 +1,62 @@
+apiVersion: contextboundary/v0
+kind: BoundaryPolicy
+metadata:
+  name: P-SESSION
+  description: Session-sequence conformance fixture
+  default_decision: deny
+tiers: [{ id: T0 }, { id: T1 }, { id: T2 }, { id: T3 }]
+egress_tiers: [{ id: I }, { id: II }, { id: III }]
+egress_detectors: []
+identities:
+  - id: agent:run-l3
+    accountable_owner: role:run-lead-apac
+    autonomy_tier: T3
+    trusted_sources: [mcp:self]
+    endpoint: primary
+    agent_keys:
+      - key_id: agent:run-l3-ed25519-v1
+        public_jwk: { kty: OKP, crv: Ed25519, x: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURA }
+  - id: agent:run-l1
+    accountable_owner: role:run-lead-apac
+    autonomy_tier: T1
+    trusted_sources: [mcp:self]
+    endpoint: primary
+    agent_keys:
+      - key_id: agent:run-l1-ed25519-v1
+        public_jwk: { kty: OKP, crv: Ed25519, x: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURA }
+capabilities:
+  - { id: read-customer-record, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: send-external-message, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: reset-user-password, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: change-mfa-device, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: suppress-alert, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: apply-change, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: view-status, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+endpoints:
+  - { id: primary, continuity_class: domestic, zone: II, fallbacks: [] }
+audit: { emit: [], sink: analytics-engine }
+session_rules:
+  - id: data-leak
+    description: Customer data read, then a message sent outside
+    first: [read-customer-record]
+    then: [send-external-message]
+  - id: account-takeover
+    first: [reset-user-password]
+    then: [change-mfa-device]
+  - id: hidden-change
+    first: [suppress-alert]
+    then: [apply-change]
+  - id: protected-change
+    first: [read-customer-record]
+    then: [apply-change]
+    outcome: deny
+remediation:
+  transforms: []
+  rules: []
+  defer_rules:
+    - id: wait-for-queue
+      action_type: invoke
+      capability: send-external-message
+      when: { path: [payload, ready], equals: false }
+      resume_condition: queue-ready
+      resume_path: [payload, ready]

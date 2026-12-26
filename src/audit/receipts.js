@@ -30,7 +30,8 @@ export async function createSealedReceipt({ sessionId = crypto.randomUUID(), ide
     ...base, span_id: crypto.randomUUID(), seq: 1, event_type: eventTypeFor(action), prev_hash: start.event_hash, parent_span_id: sessionSpanId,
     action: await actionCommitment(action), decision: result.decision, rule_id: result.rule_id, reason: result.reason,
     egress_tier_seen: result.egress_tier_seen ?? null, detector_id: result.detector_id ?? null, obligation: result.obligation ?? null,
-    replay_inputs: replayInputs(action, result), in_envelope: result.in_envelope === true, envelope_failing_dimension: result.envelope_failing_dimension ?? null,
+    replay_inputs: replayInputs(action, result, envelopeContext?.sessionTrigger), in_envelope: result.in_envelope === true, envelope_failing_dimension: result.envelope_failing_dimension ?? null,
+    ...(result.reason === "session_sequence" ? { session_rule_id: result.session_rule_id } : {}),
     agent_sig: agentAuth?.agent_sig ?? null, agent_key_id: agentAuth?.agent_key_id ?? null, nonce: agentAuth?.nonce ?? null,
     agent_timestamp: agentAuth?.timestamp ?? null, agent_seq: agentAuth?.seq ?? null,
     ...(r4Context?.original_action_hash ? { original_action_hash: r4Context.original_action_hash } : {}),
@@ -41,7 +42,7 @@ export async function createSealedReceipt({ sessionId = crypto.randomUUID(), ide
   });
   const intermediate = [start, decision];
   if (derivedEgress) {
-    if (action.type !== "invoke" || result.decision !== "allow" || !agentAuth?.ok
+    if (action.type !== "invoke" || !["allow", "modify"].includes(result.decision) || !agentAuth?.ok
       || derivedEgress.action.type !== "egress" || derivedEgress.action.capability !== action.capability)
       throw new Error("Derived egress requires an authorized parent invoke");
     const { action: egressAction, result: egressResult, r4Context: egressContext } = derivedEgress;
@@ -109,7 +110,7 @@ export async function verifyReceipt(receipt, publicKeys) {
       const parent = events[index - 1];
       const parentVerified = verifiedEvents.some(e => e.seq === parent?.seq && e.agent_authenticated);
       if (index !== 2 || events.length !== 4 || events[0]?.event_type !== "session.start" || !parentVerified
-        || parent?.event_type !== "invoke" || parent.action?.type !== "invoke" || parent.decision !== "allow"
+        || parent?.event_type !== "invoke" || parent.action?.type !== "invoke" || !["allow", "modify"].includes(parent.decision)
         || event.parent_span_id !== parent.span_id || event.agent_id !== parent.agent_id
         || event.action?.type !== "egress" || event.action.capability !== parent.action.capability
         || event.accountable_owner !== parent.accountable_owner || event.tier_in_force !== parent.tier_in_force
@@ -165,8 +166,10 @@ function withoutHashAndSignature(event) {
   return unsigned;
 }
 
-function replayInputs(action, result) {
-  return { crossing_egress_tier: action?.crossing_egress_tier ?? null, payload_egress_tier: action?.payload_egress_tier ?? null, detector_firings: result?.detector_id ? [result.detector_id] : [] };
+function replayInputs(action, result, sessionTrigger) {
+  return { crossing_egress_tier: action?.crossing_egress_tier ?? null, payload_egress_tier: action?.payload_egress_tier ?? null,
+    detector_firings: result?.detector_id ? [result.detector_id] : [],
+    ...(result.reason === "session_sequence" && sessionTrigger ? { session_trigger: sessionTrigger } : {}) };
 }
 
 function eventTypeFor(action) {

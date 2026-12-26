@@ -68,6 +68,15 @@ try {
   await new Promise(resolveClose=>spy.close(resolveClose));
 }
 
+
+if (process.exitCode === 0) {
+  const sessionSuite = spawn(process.execPath, [resolve(__dirname, "session.mjs")], {
+    cwd: repoRoot, stdio: "inherit"
+  });
+  const [code] = await once(sessionSuite, "exit");
+  process.exitCode = code ?? 1;
+}
+
 async function waitForGateway(target, child) {
   for (let attempt = 0; attempt < 120; attempt += 1) {
     if (child.exitCode !== null) throw new Error(`Wrangler exited before starting:\n${workerOutput}`);

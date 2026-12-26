@@ -39,13 +39,11 @@ export class IntentSession extends DurableObject {
     return { ok: true, ...snapshot(state) };
   }
 
-  async decide({ identityId, action, discoveryView = false }) {
+  async decide({ identityId, action }) {
     return this.ctx.storage.transaction(async (txn) => {
       const state = await txn.get("state");
       if (!state?.envelope) return { ok: false, reason: "no_envelope" };
-      const evaluated = discoveryView
-        ? { result: await evaluateBoundary(identityId, action), traceEventType: "discover", drift: false }
-        : await evaluateAction(state, identityId, action);
+      const evaluated = await evaluateAction(state, identityId, action);
       const rule = evaluated.result.decision === "allow" ? deferredCondition(action) : null;
       if (rule) {
         const token = crypto.randomUUID();
@@ -70,54 +68,62 @@ export class IntentSession extends DurableObject {
       const state = await txn.get("state");
       if (!state?.envelope) return { ok: false, reason: "deferred_record_unavailable" };
       const deferred = (await txn.get("deferred")) ?? {};
-      const pending = deferred[resumeToken];
-      const record = pending?.status === "pending" && pending.identity_id === identityId ? pending : null;
+      const record = deferred[resumeToken];
+      if (record?.status !== "pending" || record.identity_id !== identityId)
+        return { ok: false, reason: "deferred_record_unavailable" };
+
       const action = resumeAction(record, condition);
-      let evaluated;
-      if (action) {
-        evaluated = await evaluateAction(state, identityId, action);
-        deferred[resumeToken] = { ...record, status: "resumed", resumed_at: new Date().toISOString(),
-          resumed_decision: evaluated.result.decision };
-        await txn.put("deferred", deferred);
-        evaluated.result = { ...evaluated.result, resumed_from: resumeToken };
-      } else {
-        evaluated = { result: { decision: "deny", rule_id: "R4",
-          reason: record ? "resume_condition_unmet" : "deferred_record_unavailable",
-          obligations: [], obligation: null, effective_tier: identityRecord(identityId)?.autonomy_tier ?? null,
-          egress_tier_seen: null, detector_id: null, in_envelope: false,
-          envelope_failing_dimension: record ? "resume_condition_unmet" : "deferred_record_unavailable" }, drift: false };
-      }
-      evaluated.result = { ...evaluated.result, resume_token: resumeToken };
-      evaluated.r4Context = { ...evaluated.r4Context, resume_token: resumeToken,
-        ...((action || record) ? { resulting_action_hash: await sha256Hex(canonicalize(action ?? record.action)) } : {}) };
+      if (!action) return {
+        ok: false, reason: "resume_condition_unmet",
+        r4Context: { resume_token: resumeToken, resulting_action_hash: await sha256Hex(canonicalize(record.action)) }
+      };
+
+      const evaluated = await evaluateAction(state, identityId, action, { remediate: false });
+      deferred[resumeToken] = { ...record, status: "resumed", resumed_at: new Date().toISOString(),
+        resumed_decision: evaluated.result.decision };
+      await txn.put("deferred", deferred);
+      evaluated.result = { ...evaluated.result, resume_token: resumeToken, resumed_from: resumeToken };
+      evaluated.r4Context = { resume_token: resumeToken, resulting_action_hash: await sha256Hex(canonicalize(action)) };
       evaluated.traceEventType = "deferred.resume";
       evaluated.drift = false;
-      return recordDecision(txn, state, action ?? record?.action ?? { type: "deferred.resume" }, evaluated);
+      return recordDecision(txn, state, action, evaluated);
     });
+  }
+
+  async snapshot() {
+    const state = await this.ctx.storage.get("state");
+    return state ? { ok: true, ...snapshot(state) } : { ok: false, reason: "no_envelope" };
   }
 }
 
-async function evaluateAction(state, identityId, action) {
-  async function evaluate(candidate) {
+async function evaluateAction(state, identityId, action, { remediate = true } = {}) {
+  async function evaluate(candidate, current = state) {
     return evaluateIntentEnvelope({
-      envelope: state.envelope, priorActionTrace: state.prior_action_trace, action: candidate,
-      baseResult: await evaluateBoundary(identityId, candidate, state), capability: capabilityRecord(candidate.capability)
+      envelope: current.envelope, priorActionTrace: current.prior_action_trace, action: candidate,
+      baseResult: await evaluateBoundary(identityId, candidate, current), capability: capabilityRecord(candidate.capability)
     });
   }
 
   let evaluated = await evaluate(action);
-  if (evaluated.result.decision === "deny") {
+  if (remediate && evaluated.result.decision === "deny") {
+    let traceState = state;
     for (const transform of declaredTransforms(evaluated.result)) {
       const transformed = await applyDeclaredTransform(action, transform);
       if (!transformed || transformed.action.type !== action.type || transformed.action.capability !== action.capability) continue;
-      const candidate = await evaluate(transformed.action);
+      const candidate = await evaluate(transformed.action, traceState);
+      // Non-invocation transform attempts historically consumed budget. Preserve
+      // those entries in the same transaction, while each invoke gets one entry.
+      if (action.type !== "invoke") traceState = appendTrace(traceState, transformed.action, candidate);
       if (candidate.result.decision !== "allow") continue;
       evaluated = { ...candidate, executionAction: transformed.action, r4Context: transformed,
+        ...(traceState !== state ? { recordedState: traceState } : {}),
         result: { ...candidate.result, decision: "modify", rule_id: "R4", reason: "transform_applied",
           transform_id: transformed.transform_id, original_action_hash: transformed.original_action_hash,
           resulting_action_hash: transformed.resulting_action_hash } };
       break;
     }
+    if (evaluated.result.decision === "deny" && traceState !== state)
+      evaluated = { ...await evaluate(action, traceState), traceState };
   }
 
   if (action.type !== "invoke" || !["allow", "modify", "defer"].includes(evaluated.result.decision)) return evaluated;
@@ -152,8 +158,15 @@ function matchSessionRule(rules, trace, capability) {
 
 async function recordDecision(txn, state, action, evaluated) {
   const { result, sessionTrigger, executionAction, r4Context } = evaluated;
+  const next = evaluated.recordedState ?? appendTrace(evaluated.traceState ?? state, action, evaluated);
+  await txn.put("state", next);
+  return { ok: true, result, sessionTrigger, executionAction, r4Context, ...snapshot(next) };
+}
+
+function appendTrace(state, action, evaluated) {
+  const { result } = evaluated;
   const driftCount = state.envelope_drift_count + (evaluated.drift ? 1 : 0);
-  const next = {
+  return {
     ...state,
     prior_action_trace: [...state.prior_action_trace, {
       seq: state.prior_action_trace.length, event_type: evaluated.traceEventType,
@@ -164,8 +177,6 @@ async function recordDecision(txn, state, action, evaluated) {
     envelope_drift_count: driftCount,
     envelope_drift_review: state.envelope_drift_review || driftCount >= driftReviewThreshold(state.envelope)
   };
-  await txn.put("state", next);
-  return { ok: true, result, sessionTrigger, executionAction, r4Context, ...snapshot(next) };
 }
 
 function snapshot(state) {

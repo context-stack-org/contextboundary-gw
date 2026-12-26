@@ -66,6 +66,8 @@ npm run test:server-discover
 
 Optional session rules use a deployment-bound policy and an open session. The P-SESSION fixture covers ordered capability pairs, deferred resumption, and replay of a recorded trigger. The gateway can raise an approval obligation or deny the later action. The rules operate on capability IDs in one session.
 
+A `tools/call` invocation with a `modify` decision now forwards the transformed invocation upstream, as specified in Boundary Policy §3.9. Previously, the gateway returned without dispatch. The current valid policy vocabulary cannot reach this outcome on an invocation. The invoke checks use bound identity, capability, source, tier, and session controls, and the transform path preserves the action type and capability. Response egress can still be modified under R4.
+
 ## Version 2.0.0: breaking changes
 
 - `step_up` replaces `approve` as the R1–R5 approval decision (ContextBoundary policy spec v0.6.0). Policy source may still say `approve`; the compiler normalises it, and the policy hash is unchanged.

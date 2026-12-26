@@ -206,10 +206,10 @@ async function handleDeferredResume(message, headers, env, ctx) {
     result = authOrEnvelopeFailure(identity, agentAuth.reason);
   } else {
     const resumed = await intentSession(env, sessionId).resume({ resumeToken, identityId, condition });
+    r4Context = resumed.r4Context ?? r4Context;
     if (resumed.ok) {
       result = { ...resumed.result, session_trace: resumed.prior_action_trace };
       envelopeContext = resumed;
-      r4Context = resumed.r4Context;
     } else {
       result = { ...closedEnvelopeResult(identity, resumed.reason), rule_id: "R4", reason: resumed.reason, resume_token: resumeToken };
     }
@@ -391,11 +391,10 @@ async function authorizedDiscoveryCapabilities(headers, env) {
   const agentAuth = await authenticateAgentAction(identity, { type: "discover" }, headers, env, sessionId);
   if (!agentAuth.ok) return [];
 
-  const sessionContext = await intentSession(env, sessionId).decide({
-    identityId, action: { type: "discover" }, discoveryView: true
-  });
-  if (!sessionContext.ok || sessionContext.result.decision !== "allow") return [];
-  const discovery = sessionContext.result;
+  const sessionContext = await intentSession(env, sessionId).snapshot();
+  if (!sessionContext.ok) return [];
+  const discovery = await evaluateBoundary(identityId, { type: "discover" }, sessionContext);
+  if (discovery.decision !== "allow") return [];
 
   const envelopeCapabilities = new Set(sessionContext.envelope?.authorized?.capabilities ?? []);
   const envelopeSources = new Set(sessionContext.envelope?.authorized?.sources ?? []);

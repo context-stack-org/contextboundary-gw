@@ -42,6 +42,10 @@ try {
   const stillBlocked = await session(gateway, "mod-envelope", { endpoints: ["primary"] });
   const blocked = await evaluate(gateway, stillBlocked, { ...modAction, endpoint: "secondary" }, 1);
   assert.equal(blocked.decision, "deny", "S-R4-MOD-03 transform cannot bypass a second envelope rule");
+  assert.deepEqual([modified, blocked].map(result => result.session_trace.map(({ decision, reason }) => [decision, reason])), [
+    [["allow", "egress_within_boundary"]],
+    [["deny", "envelope_violation:endpoint"], ["deny", "egress_violation"], ["deny", "egress_violation"]]
+  ], "Explicit egress transforms retain their prior trace and action budget");
 
   const deferredSession = await session(gateway, "defer");
   const deferredAction = { type: "invoke", capability: "triage-alert", payload: { source_ready: false } };
@@ -60,7 +64,60 @@ try {
   assert.equal(stepUp.decision, "step_up", "S-R4-DEF-03 STEP_UP remains distinct from DEFER");
   assert.equal(stepUp.resume_token, undefined, "STEP_UP has no defer token");
 
-  console.log(JSON.stringify({ status: "green", assertions: 14, profile: "R4-five-decision-outcomes" }, null, 2));
+  // These calls are not evaluated resumptions or budgeted tools/list operations.
+  const discoverySession = await session(gateway, "discovery-budget", { maxActions: 2 });
+  for (const seq of [1, 2]) {
+    const action = { type: "discover" };
+    const view = await raw(gateway, discoverySession, "server/discover", {},
+      await signedHeaders(signer, { sessionId: discoverySession, seq, action }));
+    assert.ok(Object.hasOwn(view.capabilities.tools, "triage-alert"));
+  }
+  const triage = { type: "invoke", capability: "triage-alert", payload: {} };
+  const afterDiscovery = await evaluate(gateway, discoverySession, triage, 3);
+
+  const resumeSession = await session(gateway, "refused-resume-budget", { maxActions: 2 });
+  const pending = await evaluate(gateway, resumeSession, deferredAction, 1);
+  assert.equal(pending.decision, "defer");
+  const refusals = [];
+  for (const [seq, token] of [[2, pending.resume_token], [3, crypto.randomUUID()]]) {
+    const condition = { id: "source-ready", satisfied: false };
+    const action = { type: "deferred.resume", resume_token: token, condition_id: condition.id };
+    const result = await raw(gateway, resumeSession, "boundary/deferred.resume", { resume_token: token, condition },
+      await signedHeaders(signer, { sessionId: resumeSession, seq, action }));
+    refusals.push({
+      decision: result.decision, rule: result.rule_id, reason: result.reason,
+      traceReturned: Object.hasOwn(result, "session_trace"),
+      receiptEnvelope: Object.hasOwn(result.receipt, "intent_envelope"),
+      tokenMatches: result.receipt.events[1].resume_token === token,
+      actionHashRecorded: Object.hasOwn(result.receipt.events[1], "resulting_action_hash")
+    });
+  }
+  const afterRefusals = await evaluate(gateway, resumeSession, triage, 4);
+
+  const listSession = await session(gateway, "tools-list-budget", { maxActions: 2 });
+  await raw(gateway, listSession, "tools/list", {}, await signedHeaders(signer, {
+    sessionId: listSession, seq: 1, action: { type: "discover" }
+  }));
+  const afterList = await evaluate(gateway, listSession, triage, 2);
+
+  const budgetResult = {
+    "two server/discover calls": [afterDiscovery.decision, afterDiscovery.reason, afterDiscovery.session_trace.length],
+    "two refused resumptions": [afterRefusals.decision, afterRefusals.reason, afterRefusals.session_trace.length],
+    "one tools/list call": [afterList.decision, afterList.reason, afterList.session_trace.length]
+  };
+  console.log("SES-01 action budget regressions: " + JSON.stringify(budgetResult));
+  assert.deepEqual(budgetResult, {
+    "two server/discover calls": ["allow", "tier_satisfied", 1],
+    "two refused resumptions": ["allow", "tier_satisfied", 2],
+    "one tools/list call": ["allow", "tier_satisfied", 2]
+  });
+  const expectedRefusal = { decision: "deny", rule: "R4", traceReturned: false, receiptEnvelope: false, tokenMatches: true };
+  assert.deepEqual(refusals, [
+    { ...expectedRefusal, reason: "resume_condition_unmet", actionHashRecorded: true },
+    { ...expectedRefusal, reason: "deferred_record_unavailable", actionHashRecorded: false }
+  ]);
+
+  console.log(JSON.stringify({ status: "green", assertions: 21, profile: "R4-five-decision-outcomes" }, null, 2));
 } finally {
   worker.kill(); worker.stdout.destroy(); worker.stderr.destroy(); worker.unref();
   await Promise.race([once(worker, "exit"), new Promise((resolveDelay) => setTimeout(resolveDelay, 2_000))]);
@@ -69,7 +126,7 @@ try {
 
 async function session(gateway, suffix, overrides = {}) {
   const sessionId = `r4-${suffix}-${crypto.randomUUID()}`;
-  const envelope = { envelope_id: `env-${sessionId}`, session_id: sessionId, declared_by: "role:run-lead-apac", declared_at: new Date().toISOString(), task_ref: "R4", authorized: { capabilities: ["triage-alert", "apply-change"], sources: ["mcp:self"], endpoints: overrides.endpoints ?? ["primary"], egress_tier_ceiling: "II", autonomy_tier_ceiling: "T1" }, limits: { max_actions: 20, expires_at: new Date(Date.now() + 300_000).toISOString() } };
+  const envelope = { envelope_id: `env-${sessionId}`, session_id: sessionId, declared_by: "role:run-lead-apac", declared_at: new Date().toISOString(), task_ref: "R4", authorized: { capabilities: ["triage-alert", "apply-change"], sources: ["mcp:self"], endpoints: overrides.endpoints ?? ["primary"], egress_tier_ceiling: "II", autonomy_tier_ceiling: "T1" }, limits: { max_actions: overrides.maxActions ?? 20, expires_at: new Date(Date.now() + 300_000).toISOString() } };
   const result = await raw(gateway, sessionId, "boundary/session.start", { intent_envelope: envelope }, { ...await signedHeaders(signer, { sessionId, seq: 0, action: { type: "session.start" } }), "boundary-owner-proof": await ownerProof(ownerBootstrapKey, envelope) });
   assert.equal(result.decision, "allow", "R4 test session opens");
   return sessionId;

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { parse, stringify } from "yaml";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -27,6 +28,8 @@ const reset = "reset-user-password";
 const mfa = "change-mfa-device";
 export const tools = [reset, mfa];
 const fakeUser = "example-account-only";
+export const toolErrorFixture = { isError: true, content: [{ type: "text", text: "Tool rejected the fake request." }] };
+export const privateAnswerFixture = "token_fixture_only_123456";
 const calls = new Map(tools.map(tool => [tool, 0]));
 
 export function fakeSupport(mode, counter = calls) {
@@ -41,18 +44,37 @@ export function fakeSupport(mode, counter = calls) {
     } else if (method === "tools/call" && counter.has(params.name)) {
       counter.set(params.name, counter.get(params.name) + 1);
       if (mode === "no-response") { req.socket.destroy(); return; }
-      result = { content: [{ type: "text", text: params.name === reset ? "Password reset completed." : "MFA device changed." }] };
+      if (mode === "unreadable") { res.end("<html>Unreadable tool answer</html>"); return; }
+      if (mode === "cut-off") {
+        res.writeHead(200, { "content-length": 100, connection: "close" });
+        res.end('{"jsonrpc":');
+        return;
+      }
+      if (mode === "rpc-error") {
+        res.writeHead(502);
+        res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: "private tool error fixture" } }));
+        return;
+      }
+      if (mode === "tool-error") result = toolErrorFixture;
+      else if (mode === "private-answer") result = { content: [{ type: "text", text: privateAnswerFixture }] };
+      else result = { content: [{ type: "text", text: params.name === reset ? "Password reset completed." : "MFA device changed." }] };
     } else { res.writeHead(400).end(); return; }
     res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
   });
 }
 
-export async function compiledWorker(scratch, source, adapter = false) {
+export async function compiledWorker(scratch, source, adapter = false, answerDetector = false) {
   for (const part of ["src", "scripts/compile-policy.mjs", "policy/egress-detectors.json"]) {
     await mkdir(resolve(scratch, part, ".."), { recursive: true });
     await cp(resolve(source, part), resolve(scratch, part), { recursive: true });
   }
-  await cp(resolve(root, "test/conformance/fixtures/p-session.yaml"), resolve(scratch, "policy/boundary-policy.yaml"));
+  const policyPath = resolve(scratch, "policy/boundary-policy.yaml");
+  await cp(resolve(root, "test/conformance/fixtures/p-session.yaml"), policyPath);
+  if (answerDetector) {
+    const policy = parse(await readFile(policyPath, "utf8"));
+    policy.egress_detectors = [{ id: "det:test-answer", match: "credential-patterns", min_tier: "I" }];
+    await writeFile(policyPath, stringify(policy));
+  }
   const yaml = import.meta.resolve("yaml");
   const compiler = resolve(scratch, "scripts/compile-policy.mjs");
   const script = (await readFile(compiler, "utf8")).replace('"yaml"', JSON.stringify(yaml));
@@ -98,7 +120,7 @@ async function runDemo() {
     }));
     const gateway = new URL("/mcp", await mf.ready).href;
     const session = await openSession({ ...await privateJson(resolve(agentDir, "agent.json")), gateway }, owner,
-      { task: "Demo account support", allowed_tools: tools, action_limit: 10, expiry: new Date(Date.now() + 300_000).toISOString() });
+      { task_ref: "DEMO-100", allowed_tools: tools, action_limit: 10, expiry: new Date(Date.now() + 300_000).toISOString() });
     const path = resolve(agentDir, "session.json");
     await writePrivate(path, session);
     if (process.argv.includes("--inspect")) {

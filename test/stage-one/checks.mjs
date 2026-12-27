@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -10,11 +10,11 @@ import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { compiledWorker, fakeSupport, owner, tools } from "./demo.mjs";
+import { compiledWorker, fakeSupport, owner, privateAnswerFixture, toolErrorFixture, tools } from "./demo.mjs";
 import { gatewayClient } from "../../connector/http.mjs";
 import { connector } from "../../connector/connector.mjs";
 import { exportSession, openSession } from "../../connector/owner.mjs";
-import { makePrivateDirectory } from "../../connector/private-files.mjs";
+import { makePrivateDirectory, writePrivate } from "../../connector/private-files.mjs";
 import { reasons, explain } from "../../src/reasons.js";
 import { verifyReceipt } from "../../src/audit/receipts.js";
 import { appendEntry, exportProof, readExport, verifyExport } from "../../src/audit/session-record.js";
@@ -27,7 +27,7 @@ const keys = await createEphemeralR6Fixtures();
 const publicKeys = thirdPartyPublicKeys(keys);
 const args = { user: "example-private-argument" };
 const expiry = new Date(Date.now() + 900_000).toISOString();
-const task = { task: "Support test", allowed_tools: tools, action_limit: 12, expiry };
+const task = { task_ref: "SUP-100", allowed_tools: tools, action_limit: 12, expiry };
 const action = (capability, payload = args) => ({ type: "invoke", capability, payload });
 const counter = () => new Map(tools.map(tool => [tool, 0]));
 const scratch = await makePrivateDirectory(resolve(tmpdir(), "boundary-checks-" + randomUUID()));
@@ -109,7 +109,12 @@ async function transportFailure() {
     server.closeAllConnections();
     await new Promise(close => server.close(close));
   }
-  await localClient(session, 200, check);
+  await localClient(session, 200, async client => {
+    const result = await client.callTool({ name: reset, arguments: args });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /not sent/u);
+    assert.doesNotMatch(result.content[0].text, /may have run/u);
+  });
   await localClient({ ...session, session_id: undefined }, 200, async client => {
     const result = await client.callTool({ name: reset, arguments: args });
     assert.equal(result.isError, true);
@@ -124,8 +129,12 @@ async function proofFailures(fixture) {
   ]) {
     await testServer(fixture, { storage, upstream }, async (agent, calls) => {
       const session = await openSession(agent, owner, task);
-      const reply = await requestTool(gatewayClient(session), reset);
-      assert.equal(reply.error?.code, -32004, storage || upstream);
+      await localClient(session, 5_000, async client => {
+        const reply = await client.callTool({ name: reset, arguments: args });
+        assert.equal(reply.isError, true, storage || upstream);
+        assert.equal(reply._meta["contextboundary/reasonCode"], uncertain ? "outcome_unknown" : "record_unavailable");
+        assert.match(reply.content[0].text, uncertain ? /may have run.*Check the target system/u : /not sent/u);
+      });
       assert.equal(calls.get(reset), sent);
       const record = await recordFor(session);
       assert.deepEqual(record.entries.map(entry => entry.kind), uncertain ? ["decision", "authorisation"] : ["decision"]);
@@ -275,6 +284,96 @@ async function compareBaseline(current) {
   assert.deepEqual(await sample(current), await sample(baseline));
 }
 
+async function errorMessages(fixture) {
+  const runWarning = "The call may have run. Check the target system before trying again.";
+  const cases = [
+    ["unreadable", "The tool's answer was unreadable or incomplete. " + runWarning, "egress_violation"],
+    ["cut-off", "The tool's answer was unreadable or incomplete. " + runWarning, "egress_violation"],
+    ["rpc-error", "The tool server reported an error. " + runWarning, undefined],
+    ["private-answer", "The tool answered, but the answer contains information that policy does not allow out. " + runWarning, "egress_violation"],
+    ["tool-error", toolErrorFixture, undefined]
+  ];
+  const failures = [];
+  for (const [upstream, expected, code] of cases) {
+    await testServer(fixture, { upstream }, async (agent, calls) => {
+      const session = await openSession(agent, owner, task);
+      await localClient(session, 5_000, async client => {
+        const reply = await client.callTool({ name: reset, arguments: args });
+        try {
+          if (typeof expected === "string") {
+            assert.equal(reply.isError, true);
+            assert.equal(reply.content[0].text, expected);
+            assert.equal(reply._meta?.["contextboundary/reasonCode"], code);
+          } else assert.deepEqual(reply, expected);
+          assert.equal(calls.get(reset), 1);
+        } catch (error) {
+          failures.push(new Error(upstream + ": " + error.message));
+        }
+      });
+    });
+  }
+  await testServer(fixture, {}, async (agent, calls) => {
+    const session = await openSession(agent, owner, task);
+    await localClient(session, 5_000, async client => {
+      const allowed = await client.callTool({ name: reset, arguments: args });
+      assert.notEqual(allowed.isError, true);
+      const held = await client.callTool({ name: mfa, arguments: args });
+      const refused = await client.callTool({ name: "unavailable-tool", arguments: args });
+      for (const [label, reply] of [["held", held], ["refused", refused]]) {
+        try {
+          assert.equal(reply.isError, true);
+          assert.match(reply.content[0].text, /not sent/u);
+          assert.doesNotMatch(reply.content[0].text, /may have run/u);
+          if (label === "held") {
+            assert.equal(reply.content[0].text,
+              "This call was held and not sent. reset-user-password was already allowed in this session, and the two together can be risky. Ask the approver to check the request. Approver role: role:run-lead-apac.");
+            assert.equal(reply._meta["contextboundary/reasonCode"], "session_sequence");
+          }
+          assert.deepEqual([...calls.values()], [1, 0]);
+        } catch (error) {
+          failures.push(new Error(label + ": " + error.message));
+        }
+      }
+    });
+    const action = { type: "egress", capability: reset, payload: privateAnswerFixture };
+    const before = await gatewayClient(session)("boundary/evaluate", { action }, { action });
+    try {
+      assert.equal(before.result.reason, "egress_violation");
+      assert.equal(before.result.explanation.text,
+        "This request contains information that policy does not allow out, so it was not sent. Remove it or ask your support lead.");
+      assert.deepEqual([...calls.values()], [1, 0]);
+    } catch (error) {
+      failures.push(new Error("pre-send egress: " + error.message));
+    }
+  });
+  if (failures.length) throw new AggregateError(failures, "Dispatch explanation regression checks failed.");
+}
+
+async function taskReference(fixture) {
+  await testServer(fixture, {}, async agent => {
+    for (const value of [undefined, "", "Private Person", "fake@example.invalid", "SUP-1\n", "x".repeat(65)]) {
+      await assert.rejects(openSession(agent, owner, { ...task, task_ref: value }), /Use task_ref/u);
+    }
+    const { task_ref, ...old } = task;
+    await assert.rejects(openSession(agent, owner, { ...old, task: task_ref }), /Use task_ref/u);
+    const maxRef = "T".repeat(64);
+    const session = await openSession(agent, owner, { ...task, task_ref: maxRef });
+    const record = await recordFor(session);
+    assert.equal(record.entries[0].receipt.intent_envelope.task_ref, maxRef);
+
+    const input = resolve(scratch, "bad-task.json");
+    const agentPath = resolve(scratch, "agent.json");
+    const ownerPath = resolve(scratch, "owner.json");
+    await writeFile(input, JSON.stringify({ ...task, task_ref: "fake@example.invalid" }));
+    await writePrivate(agentPath, agent);
+    await writePrivate(ownerPath, owner);
+    const cli = resolve(root, "connector/owner.mjs");
+    assert.throws(() => execFileSync(process.execPath, [cli, "open", agentPath, ownerPath, input], { stdio: "pipe" }),
+      error => error.status === 1 && /Use task_ref/u.test(String(error.stderr))
+        && !String(error.stderr).includes("fake@example.invalid"));
+  });
+}
+
 async function verifyUnopenedOwnerScope() {
   const map = new Map();
   const txn = {
@@ -317,23 +416,32 @@ async function reasonCoverage() {
 }
 
 try {
-  const currentDir = resolve(scratch, "current");
-  const adapterDir = resolve(scratch, "adapter");
-  await Promise.all([mkdir(currentDir), mkdir(adapterDir)]);
-  const fixture = await compiledWorker(currentDir, root);
-  const adapter = await compiledWorker(adapterDir, root, true);
-  await compareBaseline(fixture);
-  console.log("Baseline comparison passed.");
-  await transportFailure();
-  console.log("Gateway outage, timeout and unreadable response checks passed.");
-  await proofFailures(adapter);
-  await gatewayStopsAfterAuthorisation(adapter);
-  console.log("All four storage and stop checks passed.");
-  await ownerAndRecord(fixture);
-  console.log("Record alteration, owner proof, replay, concurrent calls and privacy checks passed.");
-  await verifyUnopenedOwnerScope();
-  await reasonCoverage();
-  console.log("Fixed reason coverage passed.");
+  const answerDir = resolve(scratch, "answer-fixture");
+  await mkdir(answerDir);
+  const answerFixture = await compiledWorker(answerDir, root, false, true);
+  await errorMessages(answerFixture);
+  console.log("SDK dispatch explanations passed for unreadable and cut-off answers, upstream errors, withheld answers, held and refused calls, and unchanged tool errors.");
+  if (!process.argv.includes("--error-messages-only")) {
+    await taskReference(answerFixture);
+    console.log("Owner task reference and exported value checks passed.");
+    const currentDir = resolve(scratch, "current");
+    const adapterDir = resolve(scratch, "adapter");
+    await Promise.all([mkdir(currentDir), mkdir(adapterDir)]);
+    const fixture = await compiledWorker(currentDir, root);
+    const adapter = await compiledWorker(adapterDir, root, true);
+    await compareBaseline(fixture);
+    console.log("Baseline comparison passed.");
+    await transportFailure();
+    console.log("Gateway outage, timeout and unreadable response checks passed.");
+    await proofFailures(adapter);
+    await gatewayStopsAfterAuthorisation(adapter);
+    console.log("All four storage and stop checks passed.");
+    await ownerAndRecord(fixture);
+    console.log("Record alteration, owner proof, replay, concurrent calls and privacy checks passed.");
+    await verifyUnopenedOwnerScope();
+    await reasonCoverage();
+    console.log("Fixed reason coverage passed.");
+  }
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 });
 }

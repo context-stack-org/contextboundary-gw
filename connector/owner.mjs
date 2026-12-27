@@ -15,15 +15,20 @@ export async function setup(path, { gateway, agent_id, key_id }) {
   return { key_id, public_jwk };
 }
 
+class InvalidTaskReference extends Error {}
+
 export async function openSession(agent, owner, task) {
-  if (typeof task.task !== "string" || !task.task.trim() || !Array.isArray(task.allowed_tools) || !task.allowed_tools.length
+  const reference = task?.task_ref;
+  if (typeof reference !== "string" || !reference || [...reference].length > 64 || /[\s@]/u.test(reference))
+    throw new InvalidTaskReference("Use task_ref with a short reference of 1 to 64 characters, with no spaces or @.");
+  if (!Array.isArray(task.allowed_tools) || !task.allowed_tools.length
       || task.allowed_tools.some(tool => typeof tool !== "string" || !tool) || !Number.isInteger(task.action_limit)
       || task.action_limit < 1 || Date.parse(task.expiry) <= Date.now() || !Number.isFinite(Date.parse(task.expiry)))
-    throw new Error("The session file must specify a task, allowed tools, positive action limit and future expiry.");
+    throw new Error("The session file must specify allowed tools, positive action limit and future expiry.");
   const session_id = randomUUID();
   const envelope = {
     envelope_id: randomUUID(), session_id, declared_by: owner.role, declared_at: new Date().toISOString(),
-    task_ref: task.task,
+    task_ref: reference,
     authorized: { capabilities: task.allowed_tools, sources: owner.sources, endpoints: owner.endpoints,
       egress_tier_ceiling: owner.egress_tier, autonomy_tier_ceiling: owner.autonomy_tier },
     limits: { max_actions: task.action_limit, expires_at: task.expiry }
@@ -66,8 +71,9 @@ async function main([command, ...args]) {
 }
 if (import.meta.main) {
   try { await main(process.argv.slice(2)); }
-  catch {
-    console.error("The owner command failed. Check the command arguments, file permissions, and gateway.");
+  catch (error) {
+    console.error(error instanceof InvalidTaskReference ? error.message
+      : "The owner command failed. Check the command arguments, file permissions, and gateway.");
     process.exitCode = 1;
   }
 }

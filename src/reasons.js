@@ -7,6 +7,11 @@ const invalidSessionCodes = [
   "autonomy_tier_ceiling_exceeds_agent", "invalid_egress_tier_ceiling", "invalid_limits",
   "invalid_drift_review_threshold", "invalid_amendment_policy", "envelope_hash_mismatch"
 ];
+const checkTarget = "The call may have run. Check the target system before trying again.";
+export const unreadableAnswer = "The tool's answer was unreadable or incomplete. " + checkTarget;
+export const toolServerError = "The tool server reported an error. " + checkTarget;
+const withheldAnswer = "The tool answered, but the answer contains information that policy does not allow out. " + checkTarget;
+
 export const reasons = Object.freeze({
   ...Object.fromEntries(invalidSessionCodes.map(code => ["invalid_envelope:" + code, invalidSession])),
   identity_unverified: authentication,
@@ -24,11 +29,11 @@ export const reasons = Object.freeze({
   "envelope_violation:endpoint": "The session does not cover this destination. Ask the session owner which destination to use.",
   "envelope_violation:egress": "The session does not permit this information to leave. Ask the session owner for an approved route.",
   "envelope_violation:autonomy": "The request exceeds the session's authority. Ask the session owner to review the task.",
-  session_sequence: "The gateway stopped this call because of an earlier tool call in the session. Ask the session owner to review the sequence.",
+  session_sequence: "This call was stopped and not sent because of an earlier tool call in this session. Ask the session owner to check the request.",
   tier_escalation: "The gateway held this call because it needs higher authority. Ask the approver to review it.",
   insufficient_tier: "The gateway denied this call because the agent lacks the required authority. Ask the session owner to check access.",
   untrusted_source: "The gateway denied this call because the tool's source is untrusted. Ask the session owner for an approved source.",
-  egress_violation: "The gateway withheld information because it could not be released under the policy. Ask your support lead to review the route.",
+  egress_violation: "This request contains information that policy does not allow out, so it was not sent. Remove it or ask your support lead.",
   undeclared_fallback: "The gateway denied the fallback because it is undeclared. Ask your support lead for an approved destination.",
   no_fallback: "The gateway stopped the request because no fallback was available. Ask your support lead to check the destination.",
   no_valid_fallback: "The gateway stopped the request because no available fallback met the policy. Ask your support lead to review the route.",
@@ -46,17 +51,25 @@ export const reasons = Object.freeze({
   outcome_unknown: "The gateway allowed the call but could not record its result. It may have run. Check the target system before trying again."
 });
 
-export function explain(result, policy) {
+export function explain(result, policy, stage) {
   if (!result || result.decision === "allow" || typeof result.reason !== "string") return undefined;
   const code = /^[a-z][a-z0-9_:-]{0,95}$/iu.test(result.reason) ? result.reason : "unknown";
   const known = Object.hasOwn(reasons, code);
   let text = known ? reasons[code] : result.decision === "defer"
     && policy.remediation?.defer_rules?.some(rule => rule.id === code) ? reasons.deferred : fallback;
+  if (stage === "unreadable-answer") return { code, text: unreadableAnswer };
+  if (stage === "withheld-answer") return {
+    code, text: code === "egress_violation" ? withheldAnswer : "The tool answered, but policy blocked the answer. " + checkTarget
+  };
   if (code === "session_sequence") {
     const trigger = result.audit?.replay_inputs?.session_trigger?.capability;
     if (trigger && Object.hasOwn(policy.capabilities, trigger))
-      text = "The gateway stopped this call because " + trigger + " was allowed earlier in this session. Ask the session owner to review the sequence.";
+      text = result.decision === "step_up"
+        ? "This call was held and not sent. " + trigger + " was already allowed in this session, and the two together can be risky. Ask the approver to check the request."
+        : "This call was refused and not sent because " + trigger + " was already allowed in this session. Ask your support lead to check the request.";
   }
+  if (stage === "before-send" && code !== "session_sequence" && code !== "egress_violation")
+    text += " The call was not sent.";
   if (["step_up", "approve"].includes(result.decision)) {
     const role = result.obligation?.approver_role ?? result.audit?.accountable_owner;
     if (typeof role === "string" && (role === policy.metadata.default_approver_role

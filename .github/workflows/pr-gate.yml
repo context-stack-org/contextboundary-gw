@@ -45,4 +45,4 @@ jobs:
       - run: npm run test:r8
       - run: npm run test:server-discover
       - run: npm run test:session-proof
-      - run: npm audit --omit=dev --audit-level=high
+      - run: npm audit --audit-level=high

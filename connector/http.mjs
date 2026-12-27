@@ -43,7 +43,11 @@ export function gatewayClient(config, timeout = 15_000) {
     if (body?.jsonrpc !== "2.0" || body.id !== id || Object.hasOwn(body, "error") === Object.hasOwn(body, "result"))
       throw new Error("Invalid gateway response.");
     if (!response.ok && !body.error) throw new Error("Gateway returned an HTTP error.");
-    Object.defineProperty(body, "gatewayExplanation", { value: response.headers.get("boundary-explanation") === "1" });
+    const marker = response.headers.get("boundary-explanation");
+    Object.defineProperties(body, {
+      gatewayExplanation: { value: marker === "1" },
+      toolServerError: { value: marker === "tool-error" }
+    });
     return body;
   };
 }

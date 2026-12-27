@@ -234,9 +234,9 @@ async function storeDecision(env, sessionId, agentAuth, receipt, result) {
   }
 }
 
-function proofError(id, outcomeUnknown = false) {
+function proofError(id, outcomeUnknown = false, stage) {
   return jsonRpcError(id ?? null, -32004, "Session record unavailable",
-    { reason: outcomeUnknown ? "outcome_unknown" : "record_unavailable" });
+    { reason: outcomeUnknown ? "outcome_unknown" : "record_unavailable" }, stage);
 }
 
 async function handleDeferredResume(message, headers, env, ctx) {
@@ -276,7 +276,7 @@ async function handleToolCall(message, headers, env, ctx) {
   const identityId = headers.get("boundary-agent-id") ?? "";
   const capability = message.params?.name;
   if (typeof capability !== "string" || !capability) {
-    return jsonRpcError(message.id ?? null, -32602, "tools/call requires params.name");
+    return jsonRpcError(message.id ?? null, -32602, "tools/call requires params.name", undefined, "before-send");
   }
 
   const action = {
@@ -288,9 +288,9 @@ async function handleToolCall(message, headers, env, ctx) {
   const invoke = await evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, false);
   if (!["allow", "modify"].includes(invoke.result.decision)) {
     if (!await storeDecision(env, sessionId, invoke.agentAuth, invoke.receipt, invoke.result))
-      return proofError(message.id);
+      return proofError(message.id, false, "before-send");
     emitAudit(env, invoke.audit, invoke.receipt, ctx);
-    return jsonRpcResult(message.id ?? null, { ...invoke.result, audit: invoke.audit, receipt: invoke.receipt });
+    return jsonRpcResult(message.id ?? null, { ...invoke.result, audit: invoke.audit, receipt: invoke.receipt }, "before-send");
   }
 
   const forwarded = invoke.executionAction ?? action;
@@ -298,7 +298,7 @@ async function handleToolCall(message, headers, env, ctx) {
   try {
     authorisation = await intentSession(env, sessionId).appendProof({ kind: "authorisation", receipt: invoke.receipt });
   } catch {
-    return proofError(message.id);
+    return proofError(message.id, false, "before-send");
   }
 
   let upstream;
@@ -353,10 +353,11 @@ async function handleToolCall(message, headers, env, ctx) {
   }
   emitAudit(env, receipt.events[1], null, ctx);
   emitAudit(env, audit, receipt, ctx);
-  if (egress.result.decision === "allow") return withReceipt(upstream, receipt);
+  if (egress.result.decision === "allow") return withReceipt(upstream, receipt, validError);
   if (egress.result.decision === "modify")
-    return withReceipt(jsonResponse({ jsonrpc: "2.0", id: message.id ?? null, [responseField]: egress.executionAction.payload }), receipt);
-  return jsonRpcResult(message.id ?? null, { ...egress.result, audit, receipt });
+    return withReceipt(jsonResponse({ jsonrpc: "2.0", id: message.id ?? null, [responseField]: egress.executionAction.payload }), receipt, validError);
+  return jsonRpcResult(message.id ?? null, { ...egress.result, audit, receipt },
+    responseField ? "withheld-answer" : "unreadable-answer");
 }
 
 // Derived egress is a distinct decision over the response, but not an additional agent action.
@@ -630,9 +631,10 @@ function upstreamUrl(env) {
 }
 
 // Preserve the upstream response bytes; deliver the privacy-safe receipt separately.
-function withReceipt(response, receipt) {
+function withReceipt(response, receipt, toolError) {
   const headers = new Headers(response.headers);
   headers.delete("boundary-explanation");
+  if (toolError) headers.set("boundary-explanation", "tool-error");
   headers.set("boundary-receipt", toBase64Url(new TextEncoder().encode(JSON.stringify(receipt))));
   return withCors(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
 }
@@ -648,14 +650,14 @@ function jsonResponse(body, init = {}) {
   }));
 }
 
-function jsonRpcResult(id, result) {
-  const explanation = explain(result, policyData);
+function jsonRpcResult(id, result, stage) {
+  const explanation = explain(result, policyData, stage);
   return jsonResponse({ jsonrpc: "2.0", id, result: explanation ? { ...result, explanation } : result },
     explanation ? { headers: { "boundary-explanation": "1" } } : undefined);
 }
 
-function jsonRpcError(id, code, message, data) {
-  const explanation = explain({ reason: data?.reason ?? "protocol_error" }, policyData);
+function jsonRpcError(id, code, message, data, stage) {
+  const explanation = explain({ reason: data?.reason ?? "protocol_error" }, policyData, stage);
   return jsonResponse({ jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }), explanation } },
     { headers: { "boundary-explanation": "1" } });
 }

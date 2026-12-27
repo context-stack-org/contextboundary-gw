@@ -115,3 +115,30 @@ See [`audit/verify-receipt.mjs`](audit/verify-receipt.mjs) and the runnable [AMS
 - [Boundary Policy Schema](https://github.com/context-stack-org/ContextBoundary/blob/main/boundary-policy-spec.md)
 - [Boundary Conformance Scenarios](https://github.com/context-stack-org/ContextBoundary/blob/main/boundary-conformance-scenarios.md)
 - [Runtime maturity ladder](https://github.com/context-stack-org/ContextBoundary/blob/main/maturity-ladder.md)
+
+## Local support demo
+
+Run `npm run demo:session-proof` from a checkout with the dependencies installed and OPA on PATH. The command starts a local gateway, fake support tools and an official MCP SDK client. It compiles the demo policy in a temporary folder and closes the services when it finishes.
+
+The client lists two tools. The password reset succeeds. The MFA change is held because the password was reset earlier in the session. The error names the approver role. The fake server confirms that it received one password reset and zero MFA changes. The owner then exports the record and checks it offline. The demo ends with the held call.
+
+### Connect an MCP client
+
+Use the client's stdio transport. Set the command to `node` and the arguments to the absolute paths of `connector/connector.mjs` and the private `session.json`. The connector signs the discovery action and signs tool names and arguments. The JSON-RPC version, request ID and method name are sent outside that signature. The gateway session ID, sequence, nonce and timestamp are signed. The gateway still forwards its session header upstream, so use this connector with stateless upstream tools. The connector reports failed or unreadable responses as errors and never retries a tool call. Check the target system before retrying a call whose outcome is unknown.
+
+### Owner commands
+
+Run these commands outside the connector. Use a new private directory outside the repository, with an existing parent directory. Register the printed public key under the agent ID in `AGENT_KEY_REGISTRY`.
+
+```text
+node connector/owner.mjs setup <new-private-directory> <gateway-mcp-url> <agent-id> <key-id>
+node connector/owner.mjs open <private-agent-json> <private-owner-json> <task-json>
+node connector/owner.mjs export <private-owner-json> <gateway-mcp-url> <session-id> <new-record-json>
+node connector/owner.mjs verify <record-json> <trusted-public-keys-json>
+```
+
+The task JSON needs `task`, `allowed_tools`, `action_limit` and an ISO 8601 `expiry`. A private owner JSON supplies `role`, `bootstrap_key`, `export_key`, `sources`, `endpoints`, `egress_tier` and `autonomy_tier`. Match the bootstrap key to `INTENT_ENVELOPE_BOOTSTRAP_KEY`. Store a separate export key per accountable role in the gateway's `BOUNDARY_OWNER_EXPORT_KEYS` JSON binding. `open` writes `session.json` next to `agent.json`. Keep both owner credentials out of the connector's files and environment. Supply trusted `agent_keys` and `gateway_keys` to the offline verifier, including retained public keys for withdrawn agents.
+
+An export describes the session up to the recorded point. If an authorisation has no matching outcome, the verifier reports “authorised, outcome unknown.” It may have run. Check the target system before trying again. An outcome records the gateway's decision on an upstream response. Verify the result in the target system when you need proof of the work itself.
+
+The gateway does not automatically delete records in this stage. A persistent local gateway retains its records until its storage is removed. The support demo uses temporary storage and removes it at teardown. If the owner and agent share one Windows user, that account can read both sets of credentials. An agent that can reach a tool directly can act outside the gateway. An operator with the gateway signing key could rewrite history. The verifier detects changes relative to the signed export and trusted public keys.

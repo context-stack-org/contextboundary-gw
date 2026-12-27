@@ -19,13 +19,18 @@
     "test:r8": "node test/r8/run.mjs",
     "test:server-discover": "node test/discovery/run.mjs",
     "predeploy": "npm run compile:policy",
-    "deploy": "npx wrangler deploy"
+    "deploy": "npx wrangler deploy",
+    "demo:session-proof": "node test/stage-one/demo.mjs",
+    "test:session-proof": "node test/stage-one/demo.mjs && node test/stage-one/checks.mjs"
   },
   "dependencies": {
     "@open-policy-agent/opa-wasm": "^1.10.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261217.1",
     "wrangler": "4.177.0"
   },
   "engines": {

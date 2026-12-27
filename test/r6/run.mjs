@@ -9,7 +9,7 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { verifyReceipt } from "../../src/audit/receipts.js";
-import { createEphemeralR6Fixtures, ownerProof, signedHeaders, thirdPartyPublicKeys, workerR6Vars } from "../helpers/r6.mjs";
+import { createEphemeralR6Fixtures, ownerProof, signedHeaders, thirdPartyPublicKeys, workerEnvFile, workerR6Vars } from "../helpers/r6.mjs";
 
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -23,8 +23,8 @@ const fixtures = {
 };
 const publicKeys = thirdPartyPublicKeys(fixtures);
 const port = await availablePort();
-const workerArgs = [findWrangler(), "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02", "--var", `INTENT_ENVELOPE_BOOTSTRAP_KEY:${ownerBootstrapKey}`];
-for (const value of workerR6Vars(fixtures)) workerArgs.push("--var", value);
+const bindings = await workerEnvFile(["INTENT_ENVELOPE_BOOTSTRAP_KEY:" + ownerBootstrapKey, ...workerR6Vars(fixtures)]);
+const workerArgs = [findWrangler(), "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02", "--env-file", bindings.path];
 const worker = spawn(process.execPath, workerArgs, { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"] });
 let workerOutput = "";
 worker.stdout.on("data", (chunk) => { workerOutput += chunk; });
@@ -87,6 +87,7 @@ try {
   console.log(JSON.stringify({ status: "green", assertions: 17, profile: "R6-ed25519-public-verification" }, null, 2));
 } finally {
   worker.kill(); worker.stdout.destroy(); worker.stderr.destroy(); worker.unref();
+  await bindings.cleanup();
 }
 
 async function startSession(target, sessionId, signer, seq) {

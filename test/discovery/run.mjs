@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { createEphemeralR6Fixtures, ownerProof, signedHeaders, workerR6Vars } from "../helpers/r6.mjs";
+import { createEphemeralR6Fixtures, ownerProof, signedHeaders, workerEnvFile, workerR6Vars } from "../helpers/r6.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..", "..");
@@ -151,15 +151,22 @@ async function startSession(target, fixtures, ownerBootstrapKey, identityId, ses
 
 async function startWorker(vars) {
   const port = await availablePort();
+  const bindings = vars.length ? await workerEnvFile(vars) : null;
   const worker = spawn(process.execPath, [
     findWrangler(), "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02",
-    ...vars.flatMap((value) => ["--var", value])
+    ...(bindings ? ["--env-file", bindings.path] : [])
   ], { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   worker.stdout.on("data", (chunk) => { output += chunk; });
   worker.stderr.on("data", (chunk) => { output += chunk; });
   const target = `http://127.0.0.1:${port}/mcp`;
-  await waitForGateway(target, worker, () => output);
+  try {
+    await waitForGateway(target, worker, () => output);
+  } catch (error) {
+    worker.kill();
+    await bindings?.cleanup();
+    throw error;
+  }
   return {
     target,
     async stop() {
@@ -167,6 +174,7 @@ async function startWorker(vars) {
       worker.stdout.destroy();
       worker.stderr.destroy();
       worker.unref();
+      await bindings?.cleanup();
     }
   };
 }

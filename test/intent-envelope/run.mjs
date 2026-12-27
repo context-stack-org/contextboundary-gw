@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { verifyReceipt } from "../../src/audit/receipts.js";
 import { hashIntentEnvelope, hmacSha256Hex } from "../../src/intent/canonical.js";
-import { createEphemeralR6Fixtures, signedHeaders, thirdPartyPublicKeys, workerR6Vars } from "../helpers/r6.mjs";
+import { createEphemeralR6Fixtures, signedHeaders, thirdPartyPublicKeys, workerEnvFile, workerR6Vars } from "../helpers/r6.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..", "..");
@@ -21,8 +21,8 @@ const thirdPartyKeys = thirdPartyPublicKeys(r6);
 const signatureSeq = new Map();
 
 const port = await availablePort();
-const workerArgs = [findWrangler(), "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02", "--var", `INTENT_ENVELOPE_BOOTSTRAP_KEY:${ownerBootstrapKey}`];
-for (const value of workerR6Vars(r6)) workerArgs.push("--var", value);
+const bindings = await workerEnvFile(["INTENT_ENVELOPE_BOOTSTRAP_KEY:" + ownerBootstrapKey, ...workerR6Vars(r6)]);
+const workerArgs = [findWrangler(), "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02", "--env-file", bindings.path];
 const worker = spawn(process.execPath, workerArgs, {
   cwd: repoRoot,
   stdio: ["ignore", "pipe", "pipe"]
@@ -111,6 +111,7 @@ try {
   worker.stdout.destroy();
   worker.stderr.destroy();
   worker.unref();
+  await bindings.cleanup();
 }
 
 async function assertViolation(target, dimension, intentEnvelope, action) {

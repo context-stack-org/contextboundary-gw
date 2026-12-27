@@ -17,6 +17,8 @@ jobs:
       TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY: ${{ secrets.TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY || 'ci-owner-bootstrap-throwaway-only' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -42,4 +44,5 @@ jobs:
       - run: npm run test:r4
       - run: npm run test:r8
       - run: npm run test:server-discover
+      - run: npm run test:session-proof
       - run: npm audit --omit=dev --audit-level=high

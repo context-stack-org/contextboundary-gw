@@ -4,6 +4,8 @@ import {
   evaluateBoundary,
   identityRecord
 } from "./policy/evaluator.js";
+import { exportProof, freshExport, sealExport } from "./audit/session-record.js";
+import { explain } from "./reasons.js";
 import policyData from "./policy/generated/data.json";
 import { createSealedReceipt, policyArtifactHash } from "./audit/receipts.js";
 import { canonicalize, hashIntentEnvelope, hmacSha256Hex, sha256Hex } from "./intent/canonical.js";
@@ -83,6 +85,10 @@ export default {
           : jsonRpcError(null, -32600, "Invalid JSON-RPC request");
       }
 
+      if (method === "boundary/session.export") {
+        return handleSessionExport(message, request.headers, env);
+      }
+
       if (method === "boundary/deferred.resume") {
         return message
           ? handleDeferredResume(message, request.headers, env, ctx)
@@ -131,7 +137,10 @@ async function handleBoundaryRequest(message, headers, env, ctx) {
 
   const identityId = headers.get("boundary-agent-id") ?? "";
   const action = message.params?.action ?? {};
-  const { result, audit, auditChain, receipt } = await evaluateAndAudit(identityId, action, env, headers.get("mcp-session-id") ?? undefined, headers, ctx);
+  const sessionId = headers.get("mcp-session-id") ?? undefined;
+  const { result, audit, auditChain, receipt, agentAuth } = await evaluateAndAudit(identityId, action, env, sessionId, headers, ctx);
+  if (!await storeDecision(env, sessionId, agentAuth, receipt, result))
+    return proofError(message.id);
   return jsonRpcResult(message.id, {
     ...result,
     audit,
@@ -177,6 +186,8 @@ async function handleSessionStart(message, headers, env, ctx) {
   const policyHash = await policyArtifactHash(policyData);
   const receipt = await createReceipt(identity, { type: "session.start" }, result, policyHash, env, sessionId, started.ok ? started : null, agentAuth);
   const audit = receipt.events[1];
+  if (!await storeDecision(env, sessionId, agentAuth, receipt, result))
+    return proofError(message.id);
   emitAudit(env, audit, receipt, ctx);
   return jsonRpcResult(message.id ?? null, {
     ...result,
@@ -188,6 +199,44 @@ async function handleSessionStart(message, headers, env, ctx) {
       envelope_drift_review: started.envelope_drift_review
     } : {})
   });
+}
+
+async function handleSessionExport(message, headers, env) {
+  const { owner, nonce, timestamp } = message.params ?? {};
+  const session_id = headers.get("mcp-session-id");
+  const request = { session_id, owner, nonce, timestamp };
+  const refused = () => jsonRpcError(message.id ?? null, -32001, "Record export refused", { reason: "export_refused" });
+  const key = gatewayKeyMaterial(env);
+  if (!session_id || typeof owner !== "string" || !key || !env?.INTENT_SESSIONS || !freshExport(request))
+    return refused();
+  let ownerKeys;
+  try {
+    ownerKeys = JSON.parse(env.BOUNDARY_OWNER_EXPORT_KEYS ?? "{}");
+  } catch {
+    return refused();
+  }
+  const secret = ownerKeys && Object.hasOwn(ownerKeys, owner) && ownerKeys[owner];
+  if (typeof secret !== "string" || !secret || !timingSafeEqual(headers.get("boundary-owner-proof"), await exportProof(secret, request)))
+    return refused();
+  const snapshot = await intentSession(env, session_id).exportProof(request);
+  if (!snapshot) return refused();
+  return jsonRpcResult(message.id ?? null, await sealExport(snapshot, key));
+}
+
+async function storeDecision(env, sessionId, agentAuth, receipt, result) {
+  if (!agentAuth?.ok) return true;
+  try {
+    const kind = ["allow", "modify"].includes(result.decision) ? "decision" : "stopped";
+    await intentSession(env, sessionId).appendProof({ kind, receipt });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function proofError(id, outcomeUnknown = false) {
+  return jsonRpcError(id ?? null, -32004, "Session record unavailable",
+    { reason: outcomeUnknown ? "outcome_unknown" : "record_unavailable" });
 }
 
 async function handleDeferredResume(message, headers, env, ctx) {
@@ -217,6 +266,8 @@ async function handleDeferredResume(message, headers, env, ctx) {
   const policyHash = await policyArtifactHash(policyData);
   const receipt = await createReceipt(identity, signedAction, result, policyHash, env, sessionId, envelopeContext, agentAuth, r4Context);
   const audit = receipt.events[1];
+  if (!await storeDecision(env, sessionId, agentAuth, receipt, result))
+    return proofError(message.id);
   emitAudit(env, audit, receipt, ctx);
   return jsonRpcResult(message.id ?? null, { ...result, audit, receipt });
 }
@@ -236,16 +287,30 @@ async function handleToolCall(message, headers, env, ctx) {
   const sessionId = headers.get("mcp-session-id") ?? undefined;
   const invoke = await evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, false);
   if (!["allow", "modify"].includes(invoke.result.decision)) {
+    if (!await storeDecision(env, sessionId, invoke.agentAuth, invoke.receipt, invoke.result))
+      return proofError(message.id);
     emitAudit(env, invoke.audit, invoke.receipt, ctx);
     return jsonRpcResult(message.id ?? null, { ...invoke.result, audit: invoke.audit, receipt: invoke.receipt });
   }
 
   const forwarded = invoke.executionAction ?? action;
-  const upstream = await proxyMcpRequest(new Request("https://gateway.invalid/mcp", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ ...message, params: { ...message.params, name: forwarded.capability, arguments: forwarded.payload ?? {} } })
-  }), env, { method: "tools/call", name: forwarded.capability });
+  let authorisation;
+  try {
+    authorisation = await intentSession(env, sessionId).appendProof({ kind: "authorisation", receipt: invoke.receipt });
+  } catch {
+    return proofError(message.id);
+  }
+
+  let upstream;
+  try {
+    upstream = await proxyMcpRequest(new Request("https://gateway.invalid/mcp", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...message, params: { ...message.params, name: forwarded.capability, arguments: forwarded.payload ?? {} } })
+    }), env, { method: "tools/call", name: forwarded.capability });
+  } catch {
+    return proofError(message.id, true);
+  }
   let upstreamMessage;
   try {
     upstreamMessage = await upstream.clone().json();
@@ -280,6 +345,12 @@ async function handleToolCall(message, headers, env, ctx) {
   const receipt = await createReceipt(identity, action, invoke.result, await policyArtifactHash(policyData), env, sessionId,
     invoke.envelopeContext, invoke.agentAuth, invoke.r4Context, { action: egressAction, result: egress.result, r4Context: egress.r4Context });
   const audit = receipt.events[2];
+  try {
+    await intentSession(env, sessionId).appendProof({ kind: "outcome", receipt,
+      authorisation_index: authorisation.index, authorisation_hash: authorisation.hash });
+  } catch {
+    return proofError(message.id, true);
+  }
   emitAudit(env, receipt.events[1], null, ctx);
   emitAudit(env, audit, receipt, ctx);
   if (egress.result.decision === "allow") return withReceipt(upstream, receipt);
@@ -331,6 +402,8 @@ async function handleToolList(message, headers, request, env, ctx) {
 
   const discoveryAudit = await evaluateAndAudit(identityId, { type: "discover" }, env, headers.get("mcp-session-id") ?? undefined, headers, ctx);
   const discovery = discoveryAudit.result;
+  if (!await storeDecision(env, headers.get("mcp-session-id"), discoveryAudit.agentAuth, discoveryAudit.receipt, discovery))
+    return proofError(message.id);
   if (discovery.decision !== "allow") {
     return jsonRpcResult(message.id ?? null, { ...discovery, audit: discoveryAudit.audit, tools: [] });
   }
@@ -559,6 +632,7 @@ function upstreamUrl(env) {
 // Preserve the upstream response bytes; deliver the privacy-safe receipt separately.
 function withReceipt(response, receipt) {
   const headers = new Headers(response.headers);
+  headers.delete("boundary-explanation");
   headers.set("boundary-receipt", toBase64Url(new TextEncoder().encode(JSON.stringify(receipt))));
   return withCors(new Response(response.body, { status: response.status, statusText: response.statusText, headers }));
 }
@@ -575,11 +649,15 @@ function jsonResponse(body, init = {}) {
 }
 
 function jsonRpcResult(id, result) {
-  return jsonResponse({ jsonrpc: "2.0", id, result });
+  const explanation = explain(result, policyData);
+  return jsonResponse({ jsonrpc: "2.0", id, result: explanation ? { ...result, explanation } : result },
+    explanation ? { headers: { "boundary-explanation": "1" } } : undefined);
 }
 
 function jsonRpcError(id, code, message, data) {
-  return jsonResponse({ jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }) } });
+  const explanation = explain({ reason: data?.reason ?? "protocol_error" }, policyData);
+  return jsonResponse({ jsonrpc: "2.0", id, error: { code, message, ...(data === undefined ? {} : { data }), explanation } },
+    { headers: { "boundary-explanation": "1" } });
 }
 
 async function readJsonRpcMessage(request) {

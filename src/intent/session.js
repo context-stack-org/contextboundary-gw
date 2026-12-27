@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { appendEntry, readExport } from "../audit/session-record.js";
 import policyData from "../policy/generated/data.json";
 import { capabilityRecord, evaluateBoundary, identityRecord } from "../policy/evaluator.js";
 import { applyDeclaredTransform, declaredTransforms, deferredCondition, resumeAction } from "../r4/transforms.js";
@@ -11,6 +12,14 @@ import {
 } from "./envelope.js";
 
 export class IntentSession extends DurableObject {
+  async appendProof(entry) {
+    return appendEntry(this.ctx.storage, entry);
+  }
+
+  async exportProof(request) {
+    return readExport(this.ctx.storage, request);
+  }
+
   async consumeNonce({ nonce, timestamp }) {
     const nonceState = (await this.ctx.storage.get("nonce_state")) ?? { nonces: [] };
     const now = Date.now();

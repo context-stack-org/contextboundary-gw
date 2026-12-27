@@ -1,3 +1,4 @@
+import { approvalKey, matchesApprovedEvent, verifyStatement } from "./approval-proof.js";
 import { canonicalize, hashIntentEnvelope, safeIntentEnvelope, sha256Hex } from "../intent/canonical.js";
 import { actionCommitment, verifyAgentReceiptEvent } from "../identity/signatures.js";
 import { signGatewaySeal, verifyGatewaySeal } from "../identity/gateway-key.js";
@@ -32,6 +33,7 @@ export async function createSealedReceipt({ sessionId = crypto.randomUUID(), ide
     egress_tier_seen: result.egress_tier_seen ?? null, detector_id: result.detector_id ?? null, obligation: result.obligation ?? null,
     replay_inputs: replayInputs(action, result, envelopeContext?.sessionTrigger), in_envelope: result.in_envelope === true, envelope_failing_dimension: result.envelope_failing_dimension ?? null,
     ...(result.reason === "session_sequence" ? { session_rule_id: result.session_rule_id } : {}),
+    ...(result.reason === "session_sequence_approved" ? { approval: result.approval } : {}),
     agent_sig: agentAuth?.agent_sig ?? null, agent_key_id: agentAuth?.agent_key_id ?? null, nonce: agentAuth?.nonce ?? null,
     agent_timestamp: agentAuth?.timestamp ?? null, agent_seq: agentAuth?.seq ?? null,
     ...(r4Context?.original_action_hash ? { original_action_hash: r4Context.original_action_hash } : {}),
@@ -147,6 +149,17 @@ export async function replayReceipt(receipt, publicKeys, artifact) {
   const path = [];
   for (const event of receipt.events.filter(requiresAgentSignature)) {
     if (event.rule_id === "E1") continue;
+    if (event.reason === "session_sequence_approved") {
+      const approval = event.approval;
+      const key = approvalKey(publicKeys?.approver_keys, approval?.role, approval?.key_id);
+      if (!approval || !key) return invalid("replay_insufficient", "The approval statement or approver key is missing.");
+      if (!matchesApprovedEvent(approval, event) || !await verifyStatement(approval, key)
+        || !approval.rules.every(id => artifact.session_rules?.some(rule =>
+          rule.id === id && rule.approvable === true && rule.outcome === "step_up" && rule.then.includes(event.action.capability))))
+        return invalid("log_policy_divergence", "The recorded approval does not match this action or policy.");
+      path.push(authorityPath(event));
+      continue;
+    }
     const expected = replayDecision(event, artifact);
     if (!expected) return invalid("replay_insufficient", "recorded evidence is insufficient for policy replay");
     if (event.decision !== expected.decision || event.rule_id !== expected.rule_id)

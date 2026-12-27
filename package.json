@@ -21,7 +21,9 @@
     "predeploy": "npm run compile:policy",
     "deploy": "npx wrangler deploy",
     "demo:session-proof": "node test/stage-one/demo.mjs",
-    "test:session-proof": "node test/stage-one/demo.mjs && node test/stage-one/checks.mjs"
+    "test:session-proof": "node test/stage-one/demo.mjs && node test/stage-one/checks.mjs",
+    "demo:approvals": "node scripts/demo-approvals.mjs",
+    "test:approvals": "node scripts/demo-approvals.mjs && node test/approvals/run.mjs"
   },
   "dependencies": {
     "@open-policy-agent/opa-wasm": "^1.10.0",

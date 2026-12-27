@@ -392,10 +392,43 @@ async function verifyUnopenedOwnerScope() {
   }
 }
 
+async function compareStrictBaseline() {
+  const source = resolve(scratch, "strict-baseline-source");
+  const baselineBundle = resolve(scratch, "strict-baseline-bundle");
+  const currentBundle = resolve(scratch, "strict-current-bundle");
+  await Promise.all([mkdir(source), mkdir(baselineBundle), mkdir(currentBundle)]);
+  const snapshot = execFileSync("git", ["archive", "v2.3.0", "src", "scripts/compile-policy.mjs",
+    "policy/egress-detectors.json", "policy/boundary-policy.yaml"], { cwd: root });
+  execFileSync("tar", ["-xf", "-", "-C", source], { input: snapshot });
+  const old = await compiledWorker(baselineBundle, source, false, false, resolve(source, "policy/boundary-policy.yaml"));
+  const current = await compiledWorker(currentBundle, root, false, false, resolve(root, "policy/boundary-policy.yaml"));
+  assert.deepEqual(current.policy, old.policy);
+  async function sample(fixture) {
+    const results = [];
+    await testServer(fixture, {}, async agent => {
+      const session = await openSession(agent, owner, { ...task, allowed_tools: ["triage-alert"], action_limit: 2 });
+      const request = gatewayClient(session);
+      for (const payload of [{}, {}, {}]) {
+        const action = { type: "invoke", capability: "triage-alert", payload };
+        const { result } = await request("boundary/evaluate", { action }, { action });
+        assert.ok((await verifyReceipt(result.receipt, publicKeys)).valid);
+        const event = result.receipt.events[1];
+        results.push({ decision: result.decision, reason: result.reason, trace: result.session_trace,
+          receipt: { action: event.action, reason: event.reason, rule_id: event.rule_id, policy_hash: event.policy_hash } });
+      }
+      const exported = await recordFor(session);
+      assert.equal(exported.version, "contextboundary-session-record/v1");
+      assert.ok((await verifyExport(exported, publicKeys)).valid);
+    });
+    return results;
+  }
+  assert.deepEqual(await sample(current), await sample(old));
+}
+
 async function reasonCoverage() {
   const files = ["src/policy/compile/boundary.rego", "src/policy/evaluator.js", "src/worker.js", "src/intent/session.js"];
   const allowed = new Set(["tier_satisfied", "suspension_reroute", "egress_within_boundary", "discovery_filtered",
-    "intent_envelope_frozen", "session_reconstructable"]);
+    "intent_envelope_frozen", "session_reconstructable", "session_sequence_approved"]);
   const required = new Set(["identity_unverified", "replay_detected", "wait-for-source-ready", "wait-for-queue",
     "record_unavailable", "outcome_unknown"]);
   for (const file of files) {
@@ -430,6 +463,7 @@ try {
     const fixture = await compiledWorker(currentDir, root);
     const adapter = await compiledWorker(adapterDir, root, true);
     await compareBaseline(fixture);
+    await compareStrictBaseline();
     console.log("Baseline comparison passed.");
     await transportFailure();
     console.log("Gateway outage, timeout and unreadable response checks passed.");

@@ -10,6 +10,7 @@ import policyData from "./policy/generated/data.json";
 import { createSealedReceipt, policyArtifactHash } from "./audit/receipts.js";
 import { canonicalize, hashIntentEnvelope, hmacSha256Hex, sha256Hex } from "./intent/canonical.js";
 import { gatewayKeyMaterial } from "./identity/gateway-key.js";
+import { APPROVAL_READ, APPROVAL_DECIDE } from "./audit/approval-proof.js";
 import { verifyAgentSignature, toBase64Url } from "./identity/signatures.js";
 import { applyDeclaredTransform, declaredTransforms } from "./r4/transforms.js";
 import { exportOtlpReceipt } from "./r8/otel.js";
@@ -83,6 +84,10 @@ export default {
         return message
           ? handleSessionStart(message, request.headers, env, ctx)
           : jsonRpcError(null, -32600, "Invalid JSON-RPC request");
+      }
+
+      if (method === "boundary/approval.read" || method === "boundary/approval.decide") {
+        return handleApproval(message, request.headers, env);
       }
 
       if (method === "boundary/session.export") {
@@ -239,6 +244,42 @@ function proofError(id, outcomeUnknown = false, stage) {
     { reason: outcomeUnknown ? "outcome_unknown" : "record_unavailable" }, stage);
 }
 
+async function handleApproval(message, headers, env) {
+  const sessionId = headers.get("mcp-session-id");
+  const statement = message.params;
+  const purpose = message.method === "boundary/approval.read" ? APPROVAL_READ : APPROVAL_DECIDE;
+  const refused = () => jsonRpcError(message.id, -32001, "Approval request refused", { reason: "approval_refused" });
+  if (!sessionId || !env?.INTENT_SESSIONS || statement?.purpose !== purpose || Array.isArray(statement)
+    || typeof statement.request_id !== "string" || !/^[0-9a-f-]{36}$/u.test(statement.request_id)) return refused();
+  let result;
+  try {
+    result = await intentSession(env, sessionId).approvalAccess({ statement, sessionId });
+  } catch {
+    return proofError(message.id);
+  }
+  return result ? jsonRpcResult(message.id, result) : refused();
+}
+
+function approverName(role, env) {
+  try {
+    const names = JSON.parse(env.BOUNDARY_APPROVER_NAMES ?? "{}");
+    if (Object.hasOwn(names, role) && typeof names[role] === "string" && names[role]) return names[role];
+  } catch {}
+  return role.replace(/^role:/u, "").replaceAll(/[-_:]/gu, " ");
+}
+
+function approvalExplanation({ request, waiting, declined, earlier, role }, env) {
+  const who = approverName(role, env);
+  if (declined) return { code: "session_sequence", text: who + " declined this call. It was not sent. Do not send it again." };
+  if (!request) return { code: "session_sequence", text: "This call was held and not sent. The session has too many open approval requests." };
+  const number = request.request_id;
+  const text = waiting
+    ? "This call is still waiting for " + who + " and was not sent. Request " + number + ". Sending it again does not speed it up."
+    : "This call was held and not sent. " + earlier + " was already allowed in this session, and the two together can be risky. "
+      + who + " must approve it. Request " + number + ". Wait for the approval, then send the same call once.";
+  return { code: "session_sequence", text };
+}
+
 async function handleDeferredResume(message, headers, env, ctx) {
   const identityId = headers.get("boundary-agent-id") ?? "";
   const identity = identityRecord(identityId);
@@ -285,12 +326,38 @@ async function handleToolCall(message, headers, env, ctx) {
     payload: message.params?.arguments ?? {}
   };
   const sessionId = headers.get("mcp-session-id") ?? undefined;
-  const invoke = await evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, false);
+  const invoke = await evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, false, true);
   if (!["allow", "modify"].includes(invoke.result.decision)) {
-    if (!await storeDecision(env, sessionId, invoke.agentAuth, invoke.receipt, invoke.result))
-      return proofError(message.id, false, "before-send");
+    let approval;
+    const { approvalHold, approvalDeclined } = invoke.envelopeContext ?? {};
+    if (approvalHold && !approvalDeclined) {
+      const role = invoke.result.obligation.approver_role;
+      const earlier = invoke.envelopeContext.sessionTrigger.capability;
+      try {
+        const recorded = await intentSession(env, sessionId).recordApprovalHold({
+          request: { ...approvalHold, role, session_id: sessionId, agent_id: identityId, tool: capability, earlier,
+            action_hash: invoke.receipt.events[1].action.action_hash }, receipt: invoke.receipt
+        });
+        approval = { ...recorded, earlier, role };
+      } catch {
+        return proofError(message.id, false, "before-send");
+      }
+    } else {
+      if (!await storeDecision(env, sessionId, invoke.agentAuth, invoke.receipt, invoke.result))
+        return proofError(message.id, false, "before-send");
+      if (approvalDeclined) approval = { declined: true, role: approvalDeclined };
+    }
+    const formatted = !approval && invoke.result.obligation?.approver_role
+      && policyData.session_rules?.some(rule => rule.approvable === true)
+      ? explain({ ...invoke.result, audit: invoke.audit }, policyData, "before-send") : undefined;
+    if (formatted) {
+      const role = invoke.result.obligation.approver_role;
+      formatted.text = formatted.text.replace("Approver role: " + role, "Approver role: " + approverName(role, env));
+    }
     emitAudit(env, invoke.audit, invoke.receipt, ctx);
-    return jsonRpcResult(message.id ?? null, { ...invoke.result, audit: invoke.audit, receipt: invoke.receipt }, "before-send");
+    return jsonRpcResult(message.id ?? null, { ...invoke.result, audit: invoke.audit, receipt: invoke.receipt,
+      ...(approval?.request ? { approval_request: { id: approval.request.request_id, role: approval.role } } : {})
+    }, "before-send", approval ? approvalExplanation(approval, env) : formatted);
   }
 
   const forwarded = invoke.executionAction ?? action;
@@ -298,6 +365,8 @@ async function handleToolCall(message, headers, env, ctx) {
   try {
     authorisation = await intentSession(env, sessionId).appendProof({ kind: "authorisation", receipt: invoke.receipt });
   } catch {
+    if (invoke.result.approval) return jsonRpcError(message.id, -32004, "Session record unavailable",
+      { reason: "approval_spent_not_sent" });
     return proofError(message.id, false, "before-send");
   }
 
@@ -478,7 +547,7 @@ async function authorizedDiscoveryCapabilities(headers, env) {
   });
 }
 
-async function evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, emit = true) {
+async function evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, emit = true, toolCall = false) {
   const identity = identityRecord(identityId);
   const agentAuth = await authenticateAgentAction(identity, action, headers, env, sessionId);
   let result;
@@ -488,7 +557,7 @@ async function evaluateAndAudit(identityId, action, env, sessionId, headers, ctx
   if (!agentAuth.ok) {
     result = authOrEnvelopeFailure(identity, agentAuth.reason);
   } else {
-    const decided = await intentSession(env, sessionId).decide({ identityId, action });
+    const decided = await intentSession(env, sessionId).decide({ identityId, action, ...(toolCall ? { toolSession: sessionId } : {}) });
     if (!decided.ok) result = closedEnvelopeResult(identity, decided.reason);
     else {
       result = { ...decided.result, session_trace: decided.prior_action_trace, envelope_drift_review: decided.envelope_drift_review };
@@ -650,8 +719,8 @@ function jsonResponse(body, init = {}) {
   }));
 }
 
-function jsonRpcResult(id, result, stage) {
-  const explanation = explain(result, policyData, stage);
+function jsonRpcResult(id, result, stage, suppliedExplanation) {
+  const explanation = suppliedExplanation ?? explain(result, policyData, stage);
   return jsonResponse({ jsonrpc: "2.0", id, result: explanation ? { ...result, explanation } : result },
     explanation ? { headers: { "boundary-explanation": "1" } } : undefined);
 }

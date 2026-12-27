@@ -63,16 +63,17 @@ export function fakeSupport(mode, counter = calls) {
   });
 }
 
-export async function compiledWorker(scratch, source, adapter = false, answerDetector = false) {
+export async function compiledWorker(scratch, source, adapter = false, answerDetector = false, policyFixture = "p-session.yaml", wrapper = null, editPolicy = null) {
   for (const part of ["src", "scripts/compile-policy.mjs", "policy/egress-detectors.json"]) {
     await mkdir(resolve(scratch, part, ".."), { recursive: true });
     await cp(resolve(source, part), resolve(scratch, part), { recursive: true });
   }
   const policyPath = resolve(scratch, "policy/boundary-policy.yaml");
-  await cp(resolve(root, "test/conformance/fixtures/p-session.yaml"), policyPath);
-  if (answerDetector) {
+  await cp(resolve(root, "test/conformance/fixtures", policyFixture), policyPath);
+  if (answerDetector || editPolicy) {
     const policy = parse(await readFile(policyPath, "utf8"));
-    policy.egress_detectors = [{ id: "det:test-answer", match: "credential-patterns", min_tier: "I" }];
+    if (answerDetector) policy.egress_detectors = [{ id: "det:test-answer", match: "credential-patterns", min_tier: "I" }];
+    editPolicy?.(policy);
     await writeFile(policyPath, stringify(policy));
   }
   const yaml = import.meta.resolve("yaml");
@@ -82,8 +83,9 @@ export async function compiledWorker(scratch, source, adapter = false, answerDet
   execFileSync(process.execPath, [compiler], { cwd: scratch, stdio: "pipe", windowsHide: true });
   const wasmName = "policy.wasm";
   if (adapter) await cp(resolve(root, "test/stage-one/adapter.mjs"), resolve(scratch, "src/adapter.mjs"));
+  if (wrapper) await cp(resolve(root, wrapper), resolve(scratch, "src/adapter.mjs"));
   const output = await build({
-    absWorkingDir: root, entryPoints: [resolve(scratch, adapter ? "src/adapter.mjs" : "src/worker.js")], bundle: true, write: false, format: "esm", external: ["cloudflare:workers"],
+    absWorkingDir: root, entryPoints: [resolve(scratch, (adapter || wrapper) ? "src/adapter.mjs" : "src/worker.js")], bundle: true, write: false, format: "esm", external: ["cloudflare:workers"],
     nodePaths: [resolve(root, "node_modules")], plugins: [{ name: "policy-wasm", setup(builder) {
       builder.onResolve({ filter: /policy[.]wasm$/ }, () => ({ path: "./" + wasmName, external: true }));
     } }]

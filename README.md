@@ -8,6 +8,40 @@
 
 R7 is a designed deterministic divergence: envelope-drift counting replaces semantic-distance tracking to keep a model out of the enforcement path. R8 OpenTelemetry export is implemented as a non-authoritative mirror; JSONL remains the system of record.
 
+## Hold and approve
+
+```mermaid
+sequenceDiagram
+    participant R as Requester
+    participant A as AI agent
+    participant G as Rules engine
+    participant P as Approver
+    participant S as Support system
+    participant L as Audit record
+    R->>A: 1. Asks for help because they cannot sign in
+    A->>G: 2. Asks to reset the password
+    G->>L: 3. Checks the rules and records Allowed
+    G->>S: 4. Resets the password
+    S-->>L: Records the result
+    A->>G: 5. Asks to change the MFA device
+    G->>L: 6. Records Held, without sending the request
+    G-->>P: Shows the exact held request
+    alt Approved
+        P->>G: 7. Approves the exact request
+        G->>L: Records Approved
+        A->>G: 8. Sends the same request again
+        G->>L: 9. Checks the rules again and records Allowed by approval
+        G->>S: 10. Changes the MFA device
+        S-->>L: Records the result
+    else Declined at step 7
+        P->>G: Declines the request
+        G->>L: Records Declined
+        Note over G,S: The request stays blocked for this session
+    end
+```
+
+[Play the full hold-and-approve explainer](https://context-stack.org/hold-and-approve.html).
+
 ## Quickstart
 
 Use Node.js 22.19.0 or later.

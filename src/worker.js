@@ -17,7 +17,7 @@ export { IntentSession } from "./intent/session.js";
 
 const DEFAULT_UPSTREAM_MCP_URL = "https://mcp.context-stack.org/mcp";
 const SUPPORTED_MCP_VERSIONS = ["2026-07-28"];
-const GATEWAY_SERVER_INFO = { name: "contextboundary-gw", version: "2.2.0" };
+const GATEWAY_SERVER_INFO = { name: "contextboundary-gw", version: "2.3.0" };
 
 export default {
   async fetch(request, env, ctx) {

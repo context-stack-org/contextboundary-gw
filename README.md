@@ -142,3 +142,15 @@ The task JSON needs `task_ref`, `allowed_tools`, `action_limit` and an ISO 8601 
 An export describes the session up to the recorded point. If an authorisation has no matching outcome, the verifier reports “authorised, outcome unknown.” It may have run. Check the target system before trying again. An outcome records the gateway's decision on an upstream response. Verify the result in the target system when you need proof of the work itself.
 
 The gateway does not automatically delete records in this stage. A persistent local gateway retains its records until its storage is removed. The support demo uses temporary storage and removes it at teardown. If the owner and agent share one Windows user, that account can read both sets of credentials. An agent that can reach a tool directly can act outside the gateway. An operator with the gateway signing key could rewrite history. The verifier detects changes relative to the signed export and trusted public keys.
+
+## Approve one later call
+
+On Windows, run `npm.cmd ci` from the checkout, then `npm.cmd run demo:approvals`. The demo checks Node.js, its installed packages, and OPA before starting. It uses the separate P-APPROVAL fixture and fake support tools.
+
+`node connector/approver.mjs setup <new-private-folder> <role> <key-id>` creates the approver key and prints its public half. Register that output under the role in `BOUNDARY_APPROVER_KEYS`. Use `BOUNDARY_APPROVER_NAMES` to configure readable names. A key registered for an agent cannot approve.
+
+When the connector reports a request number, use `node connector/approver.mjs review <private-approver-json> <private-request-json>` in an interactive terminal. It shows the exact call and asks for `approve` or `decline`. Keep the review on screen and avoid saving its output to a log. The connector writes `approval-<request-id>.json` beside its private session configuration. The review command removes that file after it confirms a recorded decision, and the connector clears leftovers when it starts. Keep that folder private. A successful approval gives the agent one later send, and the connector sends nothing automatically.
+
+The offline verifier needs the approvers' trusted public keys as `approver_keys`, keyed by role, alongside `gateway_keys` and `agent_keys`. An approved call with an unknown outcome may have run. Check the target system before sending again.
+
+One Windows user can hold every key, so the separation on one laptop is limited. Records show which key signed a decision and the role assigned to that key. The session opener can also hold the approver role. A short, guessable argument can be inferred from its action hash, so exports are not anonymous. Legacy deferrals still store their arguments, including after resumption. Changes to exported evidence can be detected.

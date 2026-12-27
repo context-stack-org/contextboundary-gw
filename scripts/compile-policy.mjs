@@ -118,6 +118,10 @@ function validatePolicy(value) {
       }
       if (!Object.hasOwn(rule, "outcome")) rule.outcome = "step_up";
       if (!["step_up", "deny"].includes(rule.outcome)) throw new Error("session_rules outcome must be step_up or deny");
+      if (Object.hasOwn(rule, "approvable") && typeof rule.approvable !== "boolean")
+        throw new Error("session_rules approvable must be a boolean");
+      if (rule.approvable && rule.outcome === "deny") throw new Error("A deny session rule cannot be approvable");
+      if (rule.approvable === false) delete rule.approvable;
     }
   }
   const transforms = value.remediation?.transforms ?? [];

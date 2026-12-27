@@ -1,5 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { appendEntry, readExport } from "../audit/session-record.js";
+import { approvalFor, approverAccess, recordHold } from "./approvals.js";
+import { keyForGateway } from "../audit/approval-proof.js";
+import { policyArtifactHash } from "../audit/receipts.js";
 import policyData from "../policy/generated/data.json";
 import { capabilityRecord, evaluateBoundary, identityRecord } from "../policy/evaluator.js";
 import { applyDeclaredTransform, declaredTransforms, deferredCondition, resumeAction } from "../r4/transforms.js";
@@ -48,12 +51,46 @@ export class IntentSession extends DurableObject {
     return { ok: true, ...snapshot(state) };
   }
 
-  async decide({ identityId, action }) {
+  async approvalAccess({ statement, sessionId, receivedAt }) {
+    const hash = await policyArtifactHash(policyData);
+    return this.ctx.storage.transaction(txn =>
+      approverAccess(txn, statement, sessionId, receivedAt, this.env, policyData, hash, matchesFor));
+  }
+
+  async recordApprovalHold({ request, receipt }) {
+    const hash = await policyArtifactHash(policyData);
+    return this.ctx.storage.transaction(async txn => {
+      const state = await txn.get("state");
+      return recordHold(txn, request, receipt, hash, tool => matchesFor(state, tool));
+    });
+  }
+
+  async decide({ identityId, action, toolSession }) {
     return this.ctx.storage.transaction(async (txn) => {
       const state = await txn.get("state");
       if (!state?.envelope) return { ok: false, reason: "no_envelope" };
       const evaluated = await evaluateAction(state, identityId, action);
-      const rule = evaluated.result.decision === "allow" ? deferredCondition(action) : null;
+      if (toolSession && evaluated.matches && evaluated.result.decision === "step_up") {
+        const policy_hash = await policyArtifactHash(policyData);
+        const { approval, approvalDecidedAt, declined } = await approvalFor(txn,
+          { session_id: toolSession, agent_id: identityId, policy_hash }, action,
+          deferredCondition(action) ? { ...evaluated, ordinary: null } : evaluated, this.env, policyData);
+        if (approval) {
+          evaluated.result = { ...evaluated.ordinary, reason: "session_sequence_approved", rule_id: "R3", approval };
+          evaluated.approvalDecidedAt = approvalDecidedAt;
+        } else if (declined) {
+          evaluated.approvalDeclined = declined.role;
+        } else if (evaluated.ordinary.decision === "allow" && !deferredCondition(action)
+          && evaluated.matches.every(({ rule }) => rule.approvable === true)) {
+          const role = evaluated.result.obligation.approver_role;
+          let entries;
+          try { entries = JSON.parse(this.env.BOUNDARY_APPROVER_KEYS ?? "{}")[role]; } catch {}
+          if (Array.isArray(entries) && entries.some(entry => keyForGateway(this.env, policyData, role, entry?.key_id)))
+            evaluated.approvalHold = { policy_hash, rules: evaluated.matches.map(({ rule }) => rule.id) };
+
+        }
+      }
+      const rule = evaluated.result.decision === "allow" && !evaluated.result.approval ? deferredCondition(action) : null;
       if (rule) {
         const token = crypto.randomUUID();
         const records = (await txn.get("deferred")) ?? {};
@@ -145,6 +182,7 @@ async function evaluateAction(state, identityId, action, { remediate = true } = 
   } : null;
   const { transform_id, original_action_hash, resulting_action_hash, ...base } = evaluated.result;
   return {
+    matches: match.matches, ordinary: evaluated.result,
     result: { ...base, decision: rule.outcome, rule_id: "R3", reason: "session_sequence",
       session_rule_id: rule.id, obligation, obligations: obligation ? [obligation] : [] },
     sessionTrigger: { seq: trigger.seq, capability: trigger.action.capability },
@@ -152,24 +190,30 @@ async function evaluateAction(state, identityId, action, { remediate = true } = 
   };
 }
 
-function matchSessionRule(rules, trace, capability) {
-  let firstStepUp = null;
-  for (const rule of rules) {
-    if (!rule.then.includes(capability)) continue;
+function matchesFor(state, tool) {
+  return collectSessionRules(policyData.session_rules ?? [], state?.prior_action_trace ?? [], tool);
+}
+
+function collectSessionRules(rules, trace, capability) {
+  return rules.flatMap(rule => {
+    if (!rule.then.includes(capability)) return [];
     const trigger = trace.find(entry => entry.action?.type === "invoke"
       && ["allow", "modify"].includes(entry.decision) && rule.first.includes(entry.action.capability));
-    if (!trigger) continue;
-    if (rule.outcome === "deny") return { rule, trigger };
-    firstStepUp ??= { rule, trigger };
-  }
-  return firstStepUp;
+    return trigger ? [{ rule, trigger }] : [];
+  });
+}
+
+function matchSessionRule(rules, trace, capability) {
+  const matches = collectSessionRules(rules, trace, capability);
+  const match = matches.find(({ rule }) => rule.outcome === "deny") ?? matches[0];
+  return match ? { ...match, matches } : null;
 }
 
 async function recordDecision(txn, state, action, evaluated) {
-  const { result, sessionTrigger, executionAction, r4Context } = evaluated;
+  const { result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined, approvalDecidedAt } = evaluated;
   const next = evaluated.recordedState ?? appendTrace(evaluated.traceState ?? state, action, evaluated);
   await txn.put("state", next);
-  return { ok: true, result, sessionTrigger, executionAction, r4Context, ...snapshot(next) };
+  return { ok: true, result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined, approvalDecidedAt, ...snapshot(next) };
 }
 
 function appendTrace(state, action, evaluated) {

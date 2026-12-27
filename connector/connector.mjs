@@ -1,9 +1,11 @@
+import { readdir, unlink } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, CallToolResultSchema, ErrorCode, ListToolsRequestSchema, ListToolsResultSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { toolServerError, unreadableAnswer } from "../src/reasons.js";
 import { gatewayClient } from "./http.mjs";
-import { privateJson } from "./private-files.mjs";
+import { privateJson, writePrivate } from "./private-files.mjs";
 
 const failed = (message, code) => ({
   isError: true, content: [{ type: "text", text: message }],
@@ -20,7 +22,7 @@ function explanation(reply) {
     : { text: fallback };
 }
 
-export function connector(config, timeout) {
+export function connector(config, timeout, requestFolder) {
   const request = gatewayClient(config, timeout);
   const server = new Server({ name: "contextboundary-connector", version: "1.0.0" }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => {
@@ -43,6 +45,16 @@ export function connector(config, timeout) {
       if (reply.error && reply.toolServerError) return failed(toolServerError);
       if (reply.error || reply.gatewayExplanation && !["allow", "modify"].includes(reply.result?.decision)) {
         const { text, code } = explanation(reply);
+        const id = reply.gatewayExplanation && reply.result?.approval_request?.id;
+        if (id && requestFolder && /^[0-9a-f-]{36}$/u.test(id)) {
+          try {
+            await writePrivate(resolve(requestFolder, "approval-" + id + ".json"), {
+              request_id: id, gateway: config.gateway, session_id: config.session_id, tool: name, arguments: supplied
+            });
+          } catch (error) {
+            if (error.code !== "EEXIST") return failed("This call was not sent. The local approval file could not be saved.", code);
+          }
+        }
         return failed(reply.gatewayExplanation ? text : uncertain, code);
       }
       const result = CallToolResultSchema.safeParse(reply.result);
@@ -60,7 +72,11 @@ export function connector(config, timeout) {
 if (process.argv[1] && import.meta.main) {
   try {
     const config = await privateJson(process.argv[2]);
-    await connector(config).connect(new StdioServerTransport());
+    const folder = dirname(resolve(process.argv[2]));
+    for (const name of await readdir(folder)) {
+      if (/^approval-[0-9a-f-]{36}[.]json$/u.test(name)) await unlink(resolve(folder, name));
+    }
+    await connector(config, undefined, folder).connect(new StdioServerTransport());
   } catch {
     console.error("The connector could not read its private configuration or start.");
     process.exitCode = 1;

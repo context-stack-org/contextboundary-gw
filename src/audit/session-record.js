@@ -1,8 +1,10 @@
 import { canonicalize, hmacSha256Hex, sha256Hex } from "../intent/canonical.js";
 import { signGatewaySeal, verifyGatewaySeal } from "../identity/gateway-key.js";
+import { APPROVAL_DECIDE, approvalKey, boundTo, matchesApprovedEvent, verifyStatement } from "./approval-proof.js";
 import { verifyReceipt } from "./receipts.js";
 
 const VERSION = "contextboundary-session-record/v1";
+const APPROVAL_VERSION = "contextboundary-session-record/v2";
 const CLOCK_WINDOW = 300_000;
 const entryKey = index => "proof:entry:" + String(index).padStart(16, "0");
 
@@ -16,19 +18,21 @@ export function freshExport({ nonce, timestamp }, now = Date.now()) {
 }
 
 export async function appendEntry(storage, input) {
-  return storage.transaction(async txn => {
-    const head = await txn.get("proof:head") ?? { count: 0, hash: null };
-    if (input.kind === "outcome") {
-      const parent = await txn.get(entryKey(input.authorisation_index));
-      if (parent?.kind !== "authorisation" || parent.hash !== input.authorisation_hash)
-        throw new Error("Missing authorisation entry");
-    }
-    const entry = { ...JSON.parse(JSON.stringify(input)), index: head.count, prev_hash: head.hash };
-    entry.hash = await sha256Hex(canonicalize(entry));
-    await txn.put(entryKey(entry.index), entry);
-    await txn.put("proof:head", { count: entry.index + 1, hash: entry.hash });
-    return { index: entry.index, hash: entry.hash };
-  });
+  return storage.transaction(txn => appendInTransaction(txn, input));
+}
+
+export async function appendInTransaction(txn, input) {
+  const head = await txn.get("proof:head") ?? { count: 0, hash: null };
+  if (input.kind === "outcome") {
+    const parent = await txn.get(entryKey(input.authorisation_index));
+    if (parent?.kind !== "authorisation" || parent.hash !== input.authorisation_hash)
+      throw new Error("Missing authorisation entry");
+  }
+  const entry = { ...JSON.parse(JSON.stringify(input)), index: head.count, prev_hash: head.hash };
+  entry.hash = await sha256Hex(canonicalize(entry));
+  await txn.put(entryKey(entry.index), entry);
+  await txn.put("proof:head", { count: entry.index + 1, hash: entry.hash });
+  return { index: entry.index, hash: entry.hash };
 }
 
 export async function readExport(storage, request) {
@@ -48,7 +52,7 @@ export async function readExport(storage, request) {
     if (!state && entries.some(entry => entry.receipt?.events?.[1]?.accountable_owner !== owner)) return null;
     await txn.put(nonceKey, true);
     return {
-      version: VERSION, session_id: request.session_id, accountable_owner: owner,
+      version: entries.some(entry => entry.request_id || entry.kind === "approval-decision") ? APPROVAL_VERSION : VERSION, session_id: request.session_id, accountable_owner: owner,
       exported_at: new Date().toISOString(),
       status: "up to this point",
       session_state: !state ? "unopened" : Date.now() < Date.parse(state.envelope.limits.expires_at) ? "active" : "expired",
@@ -67,22 +71,63 @@ export async function verifyExport(record, keys) {
   const failure = reason => ({ valid: false, reason });
   if (!record || typeof record !== "object") return failure("Missing record.");
   const { entries, signature, ...header } = record;
-  if (header.version !== VERSION || !Array.isArray(entries)) return failure("Unsupported record format.");
+  if (![VERSION, APPROVAL_VERSION].includes(header.version) || !Array.isArray(entries)) return failure("Unsupported record format.");
   const publicKey = Object.hasOwn(keys?.gateway_keys ?? {}, header.gateway_key_id) && keys.gateway_keys[header.gateway_key_id];
   if (!publicKey || !await verifyGatewaySeal(publicKey, header, signature)) return failure("Record header signature is invalid.");
   if (entries.length !== header.entry_count) return failure("Entry count differs from the signed header.");
   const unknown = new Map();
+  const holds = new Map();
+  const decisions = new Map();
+  const uses = new Set();
   let previous = null;
   for (const [index, entry] of entries.entries()) {
     if (!entry || entry.index !== index) return failure("Entry sequence is missing or reordered.");
     const { hash, ...body } = entry;
     if (body.prev_hash !== previous) return failure("Previous entry hash does not match.");
     if (hash !== await sha256Hex(canonicalize(body))) return failure("Entry content changed.");
+    if (body.kind === "approval-decision" && header.version === APPROVAL_VERSION) {
+      const statement = body.statement;
+      const hold = holds.get(statement?.request_id);
+      const approver = approvalKey(keys?.approver_keys, statement?.role, statement?.key_id);
+      if (!hold || statement.purpose !== APPROVAL_DECIDE || !boundTo(statement, hold)
+        || !Number.isFinite(Date.parse(statement.time))
+        || !Number.isFinite(Date.parse(statement.end_time))
+        || !["approve", "decline"].includes(statement.decision) || decisions.has(statement.request_id))
+        return failure("Approval decision does not follow its recorded hold.");
+      if (!approver || !await verifyStatement(statement, approver)) return failure("Approver key or signature is invalid.");
+      decisions.set(statement.request_id, statement);
+      previous = hash;
+      continue;
+    }
     if (!["authorisation", "outcome", "decision", "stopped"].includes(body.kind))
       return failure("Unknown entry type.");
     const receiptCheck = await verifyReceipt(body.receipt, keys);
     if (!receiptCheck.valid || body.receipt.events[0].session_id !== header.session_id)
       return failure("Stored receipt is invalid for this session.");
+    const event = body.receipt.events[1];
+    if (body.request_id) {
+      if (header.version !== APPROVAL_VERSION || body.kind !== "stopped" || event.reason !== "session_sequence"
+        || event.decision !== "step_up" || !Array.isArray(body.rules) || !body.rules.includes(event.session_rule_id))
+        return failure("Approval request is missing its held action or matching rules.");
+      if (!holds.has(body.request_id)) holds.set(body.request_id, {
+        session_id: event.session_id, request_id: body.request_id, agent_id: event.agent_id,
+        action_hash: event.action.action_hash, role: event.obligation?.approver_role, policy_hash: event.policy_hash,
+        rules: body.rules
+      });
+    }
+    if (event.reason === "session_sequence_approved") {
+      const id = event.approval?.request_id;
+      const decision = decisions.get(id);
+      if (!decision || canonicalize(event.approval) !== canonicalize(decision) || !matchesApprovedEvent(decision, event))
+        return failure("Approved action does not match its recorded decision.");
+      if (body.kind === "authorisation") {
+        if (uses.has(id)) return failure("Approval was used more than once.");
+        uses.add(id);
+      } else if (body.kind !== "outcome" || entries[body.authorisation_index]?.receipt?.events?.[1]?.approval?.request_id !== id
+        || entries[body.authorisation_index]?.receipt?.events?.[1]?.timestamp !== event.timestamp) {
+        return failure("Approval outcome does not match its authorisation.");
+      }
+    } else if (event.approval) return failure("Unexpected approval on an ordinary decision.");
     if (body.kind === "authorisation") unknown.set(index, hash);
     if (body.kind === "outcome") {
       if (unknown.get(body.authorisation_index) !== body.authorisation_hash)
@@ -93,5 +138,9 @@ export async function verifyExport(record, keys) {
   }
   if (previous !== header.final_hash) return failure("Final entry hash differs from the signed header.");
   return { valid: true, status: header.status,
+    ...(header.version === APPROVAL_VERSION ? {
+      approvals_without_use: [...decisions.values()].filter(statement => statement.decision === "approve" && !uses.has(statement.request_id))
+        .map(statement => ({ request_id: statement.request_id, status: "approved, no recorded use" }))
+    } : {}),
     outcome_unknown: [...unknown.keys()].map(index => ({ index, status: "authorised, outcome unknown" })) };
 }

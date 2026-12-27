@@ -18,17 +18,29 @@ import { createEphemeralR6Fixtures, thirdPartyPublicKeys } from "../helpers/r6.m
 import { compiledWorker, fakeSupport, owner } from "../stage-one/demo.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
+const sourceRoot = process.env.APPROVAL_GUARDS_SOURCE ?? root;
 const reset = "reset-user-password", mfa = "change-mfa-device";
 const tools = [reset, mfa, "view-status", "suppress-alert", "apply-change", "send-external-message"];
 const payload = { user: "fixture-apr-account" };
 const role = owner.role;
-const { agent, gateway, keyId, gatewayKeyId, agentRegistry } = await createEphemeralR6Fixtures();
+const { agent, gateway, keyId, gatewayKeyId, agentRegistry: baseAgentRegistry } = await createEphemeralR6Fixtures();
+const otherAgentId = "agent:run-l3-other", otherAgentKeyId = "agent:run-l3-other-ed25519-v1";
+const otherAgentKeypair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+const otherAgent = { private_jwk: await crypto.subtle.exportKey("jwk", otherAgentKeypair.privateKey) };
+const agentRegistry = {
+  ...baseAgentRegistry,
+  [otherAgentId]: [{ key_id: otherAgentKeyId, public_jwk: await crypto.subtle.exportKey("jwk", otherAgentKeypair.publicKey) }]
+};
 const keypair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
 const approver = { role, key_id: "fixture-approver", private_jwk: await crypto.subtle.exportKey("jwk", keypair.privateKey) };
 const approvers = { [role]: [{ key_id: approver.key_id, public_jwk: await crypto.subtle.exportKey("jwk", keypair.publicKey) }] };
 const trusted = { ...thirdPartyPublicKeys({ agentRegistry, gatewayKeyId, gateway }), approver_keys: approvers };
 const scratch = await makePrivateDirectory(resolve(tmpdir(), "approval-cases-" + randomUUID()));
-const fixture = await compiledWorker(scratch, root, false, false, "p-approval.yaml", "test/approvals/wrapper.mjs");
+const fixture = await compiledWorker(scratch, sourceRoot, false, false, "p-approval.yaml", "test/approvals/wrapper.mjs");
+const changedPolicyDir = resolve(scratch, "changed-policy");
+await mkdir(changedPolicyDir);
+const changedPolicy = await compiledWorker(changedPolicyDir, sourceRoot, false, false, "p-approval.yaml", "test/approvals/wrapper.mjs",
+  policy => { policy.session_rules.push({ id: "extra-read-view", first: ["read-customer-record"], then: ["view-status"] }); });
 
 async function run(test, options = {}) {
   const calls = new Map(tools.map(tool => [tool, 0]));
@@ -161,7 +173,14 @@ const cases = [
     assert.equal(results.filter(reply => reply.result?.content).length, 1); held(results.find(reply => !reply.result?.content)); count(ctx, 1); }],
   [16, async ctx => { await ctx.prepared(); const result = await ctx.send(mfa, payload, ctx.session, "boundary/evaluate");
     held(result); assert.equal(result.result.approval_request, undefined); count(ctx, 0);
-    assert.ok((await ctx.send(mfa)).result?.content); count(ctx, 1); }]
+    assert.ok((await ctx.send(mfa)).result?.content); count(ctx, 1); }],
+  [17, async ctx => { await ctx.prepared();
+    const reply = await ctx.send(mfa, payload, { ...ctx.session, agent_id: otherAgentId, key_id: otherAgentKeyId, private_jwk: otherAgent.private_jwk });
+    held(reply); count(ctx, 0);
+    assert.ok((await ctx.send(mfa)).result?.content); count(ctx, 1); }],
+  [18, async ctx => { const { local } = await ctx.prepared(); await ctx.restart(changedPolicy);
+    const reply = await ctx.send(mfa); held(reply);
+    assert.notEqual(reply.result.approval_request.id, local.request_id); count(ctx, 0); }]
 ];
 
 async function expiryCase(ctx) {
@@ -263,7 +282,7 @@ async function edgeCases() {
   });
   const altered = resolve(scratch, "altered-policy");
   await mkdir(altered);
-  const newPolicy = await compiledWorker(altered, root, false, false, "p-approval.yaml", "test/approvals/wrapper.mjs",
+  const newPolicy = await compiledWorker(altered, sourceRoot, false, false, "p-approval.yaml", "test/approvals/wrapper.mjs",
     policy => { policy.session_rules = policy.session_rules.filter(rule => rule.id !== "account-takeover"); });
   await run(async ctx => {
     await ctx.prepared();
@@ -467,8 +486,16 @@ async function roundTwo() {
 try {
   if (!process.argv.includes("--round-two-only")) {
     for (const [id, test, options] of cases) {
-      await run(test, options);
-      console.log("S-APR-" + String(id).padStart(2, "0") + " PASS");
+      const scenario = "S-APR-" + String(id).padStart(2, "0");
+      await run(async ctx => {
+        try {
+          await test(ctx);
+        } catch (error) {
+          if (error instanceof assert.AssertionError) console.error(scenario + " ASSERTION FAILED");
+          throw error;
+        }
+      }, options);
+      console.log(scenario + " PASS");
     }
     await edgeCases();
     await run(approvalBindingChecks);

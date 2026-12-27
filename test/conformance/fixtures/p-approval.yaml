@@ -24,6 +24,14 @@ identities:
     agent_keys:
       - key_id: agent:run-l1-ed25519-v1
         public_jwk: { kty: OKP, crv: Ed25519, x: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURA }
+  - id: agent:run-l3-other
+    accountable_owner: role:run-lead-apac
+    autonomy_tier: T3
+    trusted_sources: [mcp:self]
+    endpoint: primary
+    agent_keys:
+      - key_id: agent:run-l3-other-ed25519-v1
+        public_jwk: { kty: OKP, crv: Ed25519, x: 5_GNOW_57PoeWEs0sX3GtXimIb69A2rW59I5zac7gIo }
 capabilities:
   - { id: read-customer-record, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
   - { id: send-external-message, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }

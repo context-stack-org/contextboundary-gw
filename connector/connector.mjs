@@ -1,0 +1,68 @@
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { CallToolRequestSchema, CallToolResultSchema, ErrorCode, ListToolsRequestSchema, ListToolsResultSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { toolServerError, unreadableAnswer } from "../src/reasons.js";
+import { gatewayClient } from "./http.mjs";
+import { privateJson } from "./private-files.mjs";
+
+const failed = (message, code) => ({
+  isError: true, content: [{ type: "text", text: message }],
+  ...(code ? { _meta: { "contextboundary/reasonCode": code } } : {})
+});
+const noSession = "No session is configured. Ask the session owner to open one and provide its ID.";
+const notSent = "The gateway could not be reached. The call was not sent. Check the gateway before trying again.";
+const uncertain = "The gateway connection or response could not be verified. The call may have run. Check the target system before trying again.";
+const fallback = "The gateway could not complete the request. Ask your support lead to check the gateway.";
+function explanation(reply) {
+  const message = (reply.error ?? reply.result)?.explanation;
+  return reply.gatewayExplanation && typeof message?.text === "string"
+    ? { text: message.text, code: message.code }
+    : { text: fallback };
+}
+
+export function connector(config, timeout) {
+  const request = gatewayClient(config, timeout);
+  const server = new Server({ name: "contextboundary-connector", version: "1.0.0" }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    if (!config.session_id) throw new Error(noSession);
+    const reply = await request("tools/list", {}, { action: { type: "discover" } }).catch(() => { throw new Error(fallback); });
+    if (reply.error || reply.gatewayExplanation && reply.result?.decision !== "allow") {
+      const { text, code } = explanation(reply);
+      throw new McpError(ErrorCode.InternalError, text, code ? { reason: code } : undefined);
+    }
+    const list = ListToolsResultSchema.safeParse(reply.result);
+    if (!list.success) throw new Error(fallback);
+    return { tools: list.data.tools };
+  });
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    if (!config.session_id) return failed(noSession + " The call was not sent.");
+    const { name, arguments: supplied = {} } = params;
+    try {
+      const reply = await request("tools/call", { name, arguments: supplied },
+        { action: { type: "invoke", capability: name, payload: supplied } });
+      if (reply.error && reply.toolServerError) return failed(toolServerError);
+      if (reply.error || reply.gatewayExplanation && !["allow", "modify"].includes(reply.result?.decision)) {
+        const { text, code } = explanation(reply);
+        return failed(reply.gatewayExplanation ? text : uncertain, code);
+      }
+      const result = CallToolResultSchema.safeParse(reply.result);
+      return result.success ? result.data : failed(unreadableAnswer);
+    } catch (error) {
+      const cause = error.cause;
+      const refused = cause?.code === "ECONNREFUSED" || cause?.errors?.length
+        && cause.errors.every(attempt => attempt.code === "ECONNREFUSED");
+      return failed(refused ? notSent : uncertain);
+    }
+  });
+  return server;
+}
+
+if (process.argv[1] && import.meta.main) {
+  try {
+    const config = await privateJson(process.argv[2]);
+    await connector(config).connect(new StdioServerTransport());
+  } catch {
+    console.error("The connector could not read its private configuration or start.");
+    process.exitCode = 1;
+  }
+}

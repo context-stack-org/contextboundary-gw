@@ -9,7 +9,7 @@ import { parse, stringify } from "yaml";
 import { policyArtifactHash, replayReceipt, verifyReceipt } from "../../src/audit/receipts.js";
 import { canonicalize, sha256Hex } from "../../src/intent/canonical.js";
 import { signGatewaySeal } from "../../src/identity/gateway-key.js";
-import { createEphemeralR6Fixtures, ownerProof, signedHeaders, thirdPartyPublicKeys, workerR6Vars } from "../helpers/r6.mjs";
+import { createEphemeralR6Fixtures, ownerProof, signedHeaders, thirdPartyPublicKeys, workerEnvFile, workerR6Vars } from "../helpers/r6.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const fixture = resolve(root, "test/conformance/fixtures/p-session.yaml");
@@ -41,7 +41,7 @@ const spy = createServer(async (req, res) => {
   res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
 });
 const folder = await mkdtemp(resolve(root, "node_modules/.p-session-"));
-let worker, output = "", target, artifact, hash, genuine;
+let bindings, worker, output = "", target, artifact, hash, genuine;
 let sequence = 0;
 
 try {
@@ -54,12 +54,12 @@ try {
   await listen(spy);
   const port = await availablePort();
   target = "http://127.0.0.1:" + port + "/mcp";
+  bindings = await workerEnvFile([
+    "UPSTREAM_MCP_URL:http://127.0.0.1:" + spy.address().port + "/mcp",
+    "INTENT_ENVELOPE_BOOTSTRAP_KEY:" + bootstrap, ...workerR6Vars(keys)
+  ]);
   worker = spawn(process.execPath, [resolve(root, "node_modules/wrangler/bin/wrangler.js"),
-    "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02",
-    ...[
-      "UPSTREAM_MCP_URL:http://127.0.0.1:" + spy.address().port + "/mcp",
-      "INTENT_ENVELOPE_BOOTSTRAP_KEY:" + bootstrap, ...workerR6Vars(keys)
-    ].flatMap(value => ["--var", value])
+    "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02", "--env-file", bindings.path
   ], { cwd: folder, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
   worker.stdout.on("data", chunk => { output += chunk; });
   worker.stderr.on("data", chunk => { output += chunk; });
@@ -237,6 +237,7 @@ try {
   }
   if (spy.listening) await new Promise(resolve => spy.close(resolve));
   await rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  await bindings?.cleanup();
 }
 
 function compile(path = "policy/boundary-policy.yaml") {

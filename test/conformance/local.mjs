@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { createEphemeralR6Fixtures, workerR6Vars } from "../helpers/r6.mjs";
+import { createEphemeralR6Fixtures, workerEnvFile, workerR6Vars } from "../helpers/r6.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..", "..");
@@ -39,9 +39,8 @@ const spy = createServer(async (request,response)=>{
 });
 spy.listen(0,"127.0.0.1"); await once(spy,"listening");
 const spyUrl="http://127.0.0.1:"+spy.address().port+"/mcp";
-const workerArgs = [wrangler, "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02", "--var", `INTENT_ENVELOPE_BOOTSTRAP_KEY:${ownerBootstrapKey}`];
-workerArgs.push("--var", "UPSTREAM_MCP_URL:"+spyUrl);
-for (const value of workerR6Vars(r6)) workerArgs.push("--var", value);
+const bindings = await workerEnvFile(["INTENT_ENVELOPE_BOOTSTRAP_KEY:" + ownerBootstrapKey, ...workerR6Vars(r6), "UPSTREAM_MCP_URL:" + spyUrl]);
+const workerArgs = [wrangler, "dev", "--local", "--port", String(port), "--compatibility-date", "2026-07-02", "--env-file", bindings.path];
 const worker = spawn(process.execPath, workerArgs, {
   cwd: repoRoot,
   stdio: ["ignore", "pipe", "pipe"]
@@ -66,6 +65,7 @@ try {
   worker.stderr.destroy();
   worker.unref();
   await new Promise(resolveClose=>spy.close(resolveClose));
+  await bindings.cleanup();
 }
 
 

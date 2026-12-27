@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { createEphemeralR6Fixtures, ownerProof, signedHeaders, workerR6Vars, thirdPartyPublicKeys } from "../helpers/r6.mjs";
+import { createEphemeralR6Fixtures, ownerProof, signedHeaders, workerEnvFile, workerR6Vars, thirdPartyPublicKeys } from "../helpers/r6.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..", "..");
@@ -47,8 +47,8 @@ await listen(upstream);
 const upstreamPort = upstream.address().port;
 const gatewayPort = await availablePort();
 const wrangler = findWrangler();
-const workerArgs = [wrangler, "dev", "--local", "--port", String(gatewayPort), "--compatibility-date", "2026-07-02", "--var", `UPSTREAM_MCP_URL:http://127.0.0.1:${upstreamPort}/mcp`, "--var", `INTENT_ENVELOPE_BOOTSTRAP_KEY:${ownerBootstrapKey}`];
-for (const value of workerR6Vars(r6)) workerArgs.push("--var", value);
+const bindings = await workerEnvFile(["INTENT_ENVELOPE_BOOTSTRAP_KEY:" + ownerBootstrapKey, ...workerR6Vars(r6), "UPSTREAM_MCP_URL:" + "http://127.0.0.1:" + upstreamPort + "/mcp"]);
+const workerArgs = [wrangler, "dev", "--local", "--port", String(gatewayPort), "--compatibility-date", "2026-07-02", "--env-file", bindings.path];
 const worker = spawn(process.execPath, workerArgs, {
   cwd: repoRoot,
   stdio: ["ignore", "pipe", "pipe"]
@@ -229,6 +229,7 @@ try {
     new Promise((resolveDelay) => setTimeout(resolveDelay, 2_000))
   ]);
   await new Promise((resolveClose) => upstream.close(resolveClose));
+  await bindings.cleanup();
 }
 
 async function call(gateway, identity, method, params, sessionId, authHeaders = {}) {

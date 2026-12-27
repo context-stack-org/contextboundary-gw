@@ -1,3 +1,7 @@
+import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { makePrivateDirectory } from "../../connector/private-files.mjs";
 import { hmacSha256Hex } from "../../src/intent/canonical.js";
 import { signingPayload, toBase64Url } from "../../src/identity/signatures.js";
 
@@ -36,6 +40,26 @@ export function workerR6Vars(fixtures) {
     `GATEWAY_ED25519_PRIVATE_JWK:${JSON.stringify(fixtures.gateway.private_jwk)}`,
     `AGENT_KEY_REGISTRY:${JSON.stringify(fixtures.agentRegistry)}`
   ];
+}
+
+export async function workerEnvFile(vars) {
+  const directory = await makePrivateDirectory(resolve(tmpdir(), "boundary-test-" + crypto.randomUUID()));
+  const path = resolve(directory, "bindings.env");
+  const cleanup = () => rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  try {
+    const lines = vars.map(value => {
+      const separator = value.indexOf(":");
+      const raw = value.slice(separator + 1);
+      const quote = ["'", String.fromCharCode(96), '"'].find(mark => !raw.includes(mark));
+      if (!quote || /[\r\n]/u.test(raw)) throw new Error("Test binding cannot be written to dotenv");
+      return value.slice(0, separator) + "=" + quote + raw + quote;
+    });
+    await writeFile(path, lines.join("\n") + "\n", { flag: "wx", mode: 0o600 });
+    return { path, cleanup };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }
 
 export function thirdPartyPublicKeys(fixtures) {

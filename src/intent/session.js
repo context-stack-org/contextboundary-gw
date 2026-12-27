@@ -51,10 +51,10 @@ export class IntentSession extends DurableObject {
     return { ok: true, ...snapshot(state) };
   }
 
-  async approvalAccess({ statement, sessionId }) {
+  async approvalAccess({ statement, sessionId, receivedAt }) {
     const hash = await policyArtifactHash(policyData);
     return this.ctx.storage.transaction(txn =>
-      approverAccess(txn, statement, sessionId, this.env, policyData, hash, matchesFor));
+      approverAccess(txn, statement, sessionId, receivedAt, this.env, policyData, hash, matchesFor));
   }
 
   async recordApprovalHold({ request, receipt }) {
@@ -72,11 +72,12 @@ export class IntentSession extends DurableObject {
       const evaluated = await evaluateAction(state, identityId, action);
       if (toolSession && evaluated.matches && evaluated.result.decision === "step_up") {
         const policy_hash = await policyArtifactHash(policyData);
-        const { approval, declined } = await approvalFor(txn,
+        const { approval, approvalDecidedAt, declined } = await approvalFor(txn,
           { session_id: toolSession, agent_id: identityId, policy_hash }, action,
           deferredCondition(action) ? { ...evaluated, ordinary: null } : evaluated, this.env, policyData);
         if (approval) {
           evaluated.result = { ...evaluated.ordinary, reason: "session_sequence_approved", rule_id: "R3", approval };
+          evaluated.approvalDecidedAt = approvalDecidedAt;
         } else if (declined) {
           evaluated.approvalDeclined = declined.role;
         } else if (evaluated.ordinary.decision === "allow" && !deferredCondition(action)
@@ -209,10 +210,10 @@ function matchSessionRule(rules, trace, capability) {
 }
 
 async function recordDecision(txn, state, action, evaluated) {
-  const { result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined } = evaluated;
+  const { result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined, approvalDecidedAt } = evaluated;
   const next = evaluated.recordedState ?? appendTrace(evaluated.traceState ?? state, action, evaluated);
   await txn.put("state", next);
-  return { ok: true, result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined, ...snapshot(next) };
+  return { ok: true, result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined, approvalDecidedAt, ...snapshot(next) };
 }
 
 function appendTrace(state, action, evaluated) {

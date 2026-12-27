@@ -28,7 +28,7 @@ export async function createSealedReceipt({ sessionId = crypto.randomUUID(), ide
     ...(envelope ? { envelope_hash: envelopeContext.envelope_hash, declared_by: envelope.declared_by, expires_at: envelope.limits?.expires_at ?? null } : {})
   });
   const decision = await hashEvent({
-    ...base, span_id: crypto.randomUUID(), seq: 1, event_type: eventTypeFor(action), prev_hash: start.event_hash, parent_span_id: sessionSpanId,
+    ...base, ...(envelopeContext?.approvalDecidedAt ? { timestamp: envelopeContext.approvalDecidedAt } : {}), span_id: crypto.randomUUID(), seq: 1, event_type: eventTypeFor(action), prev_hash: start.event_hash, parent_span_id: sessionSpanId,
     action: await actionCommitment(action), decision: result.decision, rule_id: result.rule_id, reason: result.reason,
     egress_tier_seen: result.egress_tier_seen ?? null, detector_id: result.detector_id ?? null, obligation: result.obligation ?? null,
     replay_inputs: replayInputs(action, result, envelopeContext?.sessionTrigger), in_envelope: result.in_envelope === true, envelope_failing_dimension: result.envelope_failing_dimension ?? null,

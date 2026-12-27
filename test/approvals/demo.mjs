@@ -9,7 +9,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { verifyExport } from "../../src/audit/session-record.js";
-import { reviewApproval, setupApprover } from "../../connector/approver.mjs";
+import { decisionMessage, reviewApproval, setupApprover } from "../../connector/approver.mjs";
 import { exportSession, openSession, setup } from "../../connector/owner.mjs";
 import { makePrivateDirectory, privateJson, writePrivate } from "../../connector/private-files.mjs";
 import { createEphemeralR6Fixtures, thirdPartyPublicKeys } from "../helpers/r6.mjs";
@@ -58,7 +58,8 @@ export async function demo() {
     assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), tools);
     const args = { user: "example-approval-user" };
     const call = name => client.callTool({ name, arguments: args });
-    assert.notEqual((await call(reset)).isError, true);
+    const resetResult = await call(reset);
+    assert.notEqual(resetResult.isError, true);
     const held = await call(mfa);
     assert.equal(held.isError, true);
     const [requestFile] = (await readdir(agentDir)).filter(file => file.startsWith("approval-"));
@@ -66,14 +67,15 @@ export async function demo() {
     const local = JSON.parse(await readFile(resolve(agentDir, requestFile), "utf8"));
     assert.deepEqual([...fakeCount.values()], [1, 0]);
     const approver = await privateJson(resolve(approverDir, "approver.json"));
-    let reviewed = false;
+    let reviewScreen;
     const decision = await reviewApproval(approver, local, {
-      show: text => { assert.ok(text.includes(args.user)); reviewed = true; },
-      ask: () => { assert.ok(reviewed); return "approve"; }
+      show: text => { assert.ok(text.includes(args.user)); reviewScreen = text; },
+      ask: () => { assert.ok(reviewScreen); return "approve"; }
     });
     assert.equal(decision.decision, "approve");
     assert.deepEqual([...fakeCount.values()], [1, 0]);
-    assert.notEqual((await call(mfa)).isError, true);
+    const approvedResult = await call(mfa);
+    assert.notEqual(approvedResult.isError, true);
     const repeated = await call(mfa);
     assert.equal(repeated.isError, true);
     assert.deepEqual([...fakeCount.values()], [1, 1]);
@@ -88,15 +90,20 @@ export async function demo() {
     assert.equal(verified.valid, true, JSON.stringify(verified));
     assert.deepEqual(verified.approvals_without_use, []);
     const output = [
-      "Password reset: allowed.",
-      "MFA change: held. No MFA call reached the fake server.",
-      "The demo reviewed the full call and approved it. No call was sent by the approval.",
-      "MFA change resent: allowed.",
-      "MFA change sent a third time: held.",
+      "Demo user: example-approval-user (made up).",
+      "Password reset: " + resetResult.content[0].text,
+      "MFA change: " + held.content[0].text,
+      "Approver review (the user and the approval are made up for this demo):",
+      reviewScreen,
+      "Type approve or decline: approve (entered by the demo)",
+      decisionMessage(decision),
+      "MFA change resent: " + approvedResult.content[0].text,
+      "MFA change sent a third time: " + repeated.content[0].text,
       "Fake support server calls: password reset 1, MFA change 1.",
       "Owner export verified offline."
     ].join("\n");
-    for (const secret of [args.user, approver.private_jwk.d, session.private_jwk.d, gatewayKey.gateway.private_jwk.d,
+    assert.ok(!JSON.stringify(record).includes(args.user));
+    for (const secret of [approver.private_jwk.d, session.private_jwk.d, gatewayKey.gateway.private_jwk.d,
       owner.bootstrap_key, owner.export_key]) {
       assert.ok(!JSON.stringify([output, record]).includes(secret), "The demo or export contains private material.");
     }

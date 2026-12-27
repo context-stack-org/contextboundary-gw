@@ -1,7 +1,7 @@
 import { actionCommitment } from "../identity/signatures.js";
 import { canonicalize } from "./canonical.js";
 import { appendInTransaction } from "../audit/session-record.js";
-import { APPROVAL_READ, APPROVAL_DECIDE, boundTo, decisionFresh, keyForGateway, readFresh, verifyStatement } from "../audit/approval-proof.js";
+import { APPROVAL_READ, APPROVAL_DECIDE, approvalWindow, boundTo, decisionFresh, keyForGateway, readFresh, verifyStatement } from "../audit/approval-proof.js";
 
 const prefix = "approval:request:";
 const key = id => prefix + id;
@@ -22,11 +22,13 @@ export async function approvalFor(txn, context, action, evaluated, env, policy) 
   for (const row of rows) {
     const statement = row.statement;
     if (statement?.decision !== "approve" || row.used || row.session_id !== session_id
-      || !current(row, policy_hash, evaluated.matches) || Date.now() >= Date.parse(statement.end_time)) continue;
+      || !current(row, policy_hash, evaluated.matches)) continue;
     const approver = keyForGateway(env, policy, row.role, statement.key_id);
     if (!await verifyStatement(statement, approver)) continue;
+    const now = Date.now();
+    if (now >= Date.parse(statement.end_time)) continue;
     await txn.put(key(row.request_id), { ...row, used: true });
-    return { approval: statement };
+    return { approval: statement, approvalDecidedAt: new Date(now).toISOString() };
   }
   return {};
 }
@@ -43,7 +45,7 @@ export async function recordHold(txn, request, receipt, hash, matchesFor) {
   return { request: row, waiting: Boolean(existing) };
 }
 
-export async function approverAccess(txn, statement, sessionId, env, policy, hash, matchesFor) {
+export async function approverAccess(txn, statement, sessionId, receivedAt, env, policy, hash, matchesFor) {
   const fields = statement.purpose === APPROVAL_READ
     ? ["purpose", "session_id", "request_id", "role", "key_id", "time", "signature"]
     : ["purpose", "session_id", "request_id", "action_hash", "agent_id", "rules", "policy_hash",
@@ -55,30 +57,34 @@ export async function approverAccess(txn, statement, sessionId, env, policy, has
   const row = await txn.get(key(statement.request_id));
   if (!row || row.session_id !== sessionId || row.role !== statement.role || statement.session_id !== sessionId) return null;
   const approver = keyForGateway(env, policy, row.role, statement.key_id);
-  if (!readFresh(statement) || !await verifyStatement(statement, approver)) return null;
+  if (!await verifyStatement(statement, approver)) return null;
+  const now = Date.now();
+  if (!readFresh(statement, receivedAt)) return { status: "clock_skew" };
   const state = await txn.get("state");
   const end = state?.envelope?.limits?.expires_at;
   const actions_left = Math.max(0, (state?.envelope?.limits?.max_actions ?? 0) - (state?.prior_action_trace?.length ?? 0));
-  const usable = actions_left > 0 && Date.now() < Date.parse(end);
+  const usable = actions_left > 0 && now < Date.parse(end);
   const upToDate = current(row, hash, matchesFor(state, row.tool));
   if (statement.purpose === APPROVAL_READ) {
     const entries = [...(await txn.list({ prefix: "proof:entry:" })).values()];
     const outcomes = new Map(entries.filter(entry => entry.kind === "outcome").map(entry => [entry.authorisation_index, entry.receipt.events.at(-2)]));
-    const earlier = entries.filter(entry => entry.kind === "authorisation"
+    const earlier_calls = entries.filter(entry => entry.kind === "authorisation"
       && entry.receipt.events[1].agent_id === row.agent_id
       && entry.receipt.events[1].action.action_hash === row.action_hash)
       .map(entry => {
         const outcome = outcomes.get(entry.index);
-        return { index: entry.index, outcome: outcome ? { decision: outcome.decision, reason: outcome.reason } : "authorised, outcome unknown" };
+        return { index: entry.index, time: entry.receipt.events[1].timestamp, outcome: outcome ? { decision: outcome.decision, reason: outcome.reason } : "authorised, outcome unknown" };
       });
-    return { ...row, task_ref: state?.envelope?.task_ref, actions_left, session_end: end, earlier,
+    return { ...row, task_ref: state?.envelope?.task_ref, actions_left, session_end: end, earlier_calls, gateway_time: new Date(now).toISOString(),
       status: row.statement ? row.used ? "used" : row.statement.decision : !usable ? "session_ended" : upToDate ? "waiting" : "outdated" };
   }
   if (statement.purpose !== APPROVAL_DECIDE || !boundTo(statement, row) || !["approve", "decline"].includes(statement.decision))
     return null;
   if (row.statement) return row.statement.decision === statement.decision ? { statement: row.statement } : null;
   if (!usable || !upToDate) return { status: !usable ? "session_ended" : "outdated" };
-  if (!decisionFresh(statement) || Date.parse(statement.end_time) > Date.parse(end)) return null;
+  const ends = Date.parse(statement.end_time);
+  if (ends > receivedAt + approvalWindow) return { status: "clock_skew" };
+  if (!decisionFresh(statement, receivedAt) || ends <= now || ends > Date.parse(end)) return null;
   await appendInTransaction(txn, { kind: "approval-decision", statement });
   await txn.put(key(row.request_id), { ...row, statement });
   return { statement };

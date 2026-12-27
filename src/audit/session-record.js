@@ -90,7 +90,7 @@ export async function verifyExport(record, keys) {
       const hold = holds.get(statement?.request_id);
       const approver = approvalKey(keys?.approver_keys, statement?.role, statement?.key_id);
       if (!hold || statement.purpose !== APPROVAL_DECIDE || !boundTo(statement, hold)
-        || Date.parse(hold.time) > Date.parse(statement.time) || !Number.isFinite(Date.parse(statement.time))
+        || !Number.isFinite(Date.parse(statement.time))
         || !Number.isFinite(Date.parse(statement.end_time))
         || !["approve", "decline"].includes(statement.decision) || decisions.has(statement.request_id))
         return failure("Approval decision does not follow its recorded hold.");
@@ -112,7 +112,7 @@ export async function verifyExport(record, keys) {
       if (!holds.has(body.request_id)) holds.set(body.request_id, {
         session_id: event.session_id, request_id: body.request_id, agent_id: event.agent_id,
         action_hash: event.action.action_hash, role: event.obligation?.approver_role, policy_hash: event.policy_hash,
-        rules: body.rules, time: event.timestamp
+        rules: body.rules
       });
     }
     if (event.reason === "session_sequence_approved") {
@@ -123,7 +123,8 @@ export async function verifyExport(record, keys) {
       if (body.kind === "authorisation") {
         if (uses.has(id)) return failure("Approval was used more than once.");
         uses.add(id);
-      } else if (body.kind !== "outcome" || entries[body.authorisation_index]?.receipt?.events?.[1]?.approval?.request_id !== id) {
+      } else if (body.kind !== "outcome" || entries[body.authorisation_index]?.receipt?.events?.[1]?.approval?.request_id !== id
+        || entries[body.authorisation_index]?.receipt?.events?.[1]?.timestamp !== event.timestamp) {
         return failure("Approval outcome does not match its authorisation.");
       }
     } else if (event.approval) return failure("Unexpected approval on an ordinary decision.");

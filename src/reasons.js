@@ -21,6 +21,7 @@ export const reasons = Object.freeze({
   "invalid_envelope:owner_proof_unavailable": authentication,
   export_refused: authentication,
   approval_refused: authentication,
+  approval_clock_skew: "The clock on this computer differs too much from the gateway. Correct it and try again.",
   approval_spent_not_sent: "The approval was used, but the call could not be recorded, so it was not sent. Ask for a new approval.",
   "invalid_envelope:session_already_frozen": "This session is already open. Ask the owner which session to use.",
   no_envelope: "The gateway found no open session for this request. Ask the session owner to open one.",

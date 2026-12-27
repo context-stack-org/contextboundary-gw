@@ -32,7 +32,7 @@ export const toolErrorFixture = { isError: true, content: [{ type: "text", text:
 export const privateAnswerFixture = "token_fixture_only_123456";
 const calls = new Map(tools.map(tool => [tool, 0]));
 
-export function fakeSupport(mode, counter = calls) {
+export function fakeSupport(mode, counter = calls, beforeReply) {
   return createServer(async (req, res) => {
     const parts = [];
     for await (const part of req) parts.push(part);
@@ -43,6 +43,7 @@ export function fakeSupport(mode, counter = calls) {
       result = { tools: tools.map(name => ({ name, inputSchema: { type: "object", properties: { user: { type: "string" } } } })) };
     } else if (method === "tools/call" && counter.has(params.name)) {
       counter.set(params.name, counter.get(params.name) + 1);
+      if (beforeReply) await beforeReply(params.name);
       if (mode === "no-response") { req.socket.destroy(); return; }
       if (mode === "unreadable") { res.end("<html>Unreadable tool answer</html>"); return; }
       if (mode === "cut-off") {

@@ -245,6 +245,7 @@ function proofError(id, outcomeUnknown = false, stage) {
 }
 
 async function handleApproval(message, headers, env) {
+  const receivedAt = Date.now();
   const sessionId = headers.get("mcp-session-id");
   const statement = message.params;
   const purpose = message.method === "boundary/approval.read" ? APPROVAL_READ : APPROVAL_DECIDE;
@@ -253,10 +254,11 @@ async function handleApproval(message, headers, env) {
     || typeof statement.request_id !== "string" || !/^[0-9a-f-]{36}$/u.test(statement.request_id)) return refused();
   let result;
   try {
-    result = await intentSession(env, sessionId).approvalAccess({ statement, sessionId });
+    result = await intentSession(env, sessionId).approvalAccess({ statement, sessionId, receivedAt });
   } catch {
     return proofError(message.id);
   }
+  if (result?.status === "clock_skew") return jsonRpcError(message.id, -32001, "Approval clock differs", { reason: "approval_clock_skew" });
   return result ? jsonRpcResult(message.id, result) : refused();
 }
 

@@ -6,6 +6,7 @@ export const APPROVAL_READ = "contextboundary-approval/read/v1";
 export const APPROVAL_DECIDE = "contextboundary-approval/decide/v1";
 export const approvalWindow = 900_000;
 const clockWindow = 300_000;
+const futureSkew = 30_000;
 
 function canonicalKey(value) {
   if (typeof value !== "string") return null;
@@ -38,12 +39,12 @@ export function keyForGateway(env, policy, role, id) {
 export function readFresh(statement, now = Date.now()) {
   const time = Date.parse(statement.time);
   if (!Number.isFinite(time) || new Date(time).toISOString() !== statement.time) return false;
-  return Number.isFinite(time) && time <= now && now - time <= clockWindow;
+  return time - now <= futureSkew && now - time <= clockWindow;
 }
 
 export function decisionFresh(statement, now = Date.now()) {
   const end = Date.parse(statement.end_time);
-  return Number.isFinite(end) && new Date(end).toISOString() === statement.end_time && readFresh(statement, now) && end > now && end <= Date.parse(statement.time) + approvalWindow;
+  return Number.isFinite(end) && new Date(end).toISOString() === statement.end_time && readFresh(statement, now) && end > now && end <= now + approvalWindow;
 }
 
 export async function verifyStatement(statement, key) {
@@ -60,12 +61,11 @@ export function boundTo(statement, request) {
 
 export function matchesApprovedEvent(statement, event) {
   const occurred = Date.parse(event.timestamp);
-  const time = Date.parse(statement?.time);
   const end = Date.parse(statement?.end_time);
   return statement?.purpose === APPROVAL_DECIDE && statement.decision === "approve"
     && event.decision === "allow" && event.rule_id === "R3" && event.action?.type === "invoke"
     && statement.session_id === event.session_id && statement.agent_id === event.agent_id
     && statement.action_hash === event.action.action_hash && statement.policy_hash === event.policy_hash
-    && statement.role === event.accountable_owner && time <= occurred && occurred < end && end <= time + approvalWindow
+    && statement.role === event.accountable_owner && occurred < end
     && Array.isArray(statement.rules) && statement.rules.length > 0 && new Set(statement.rules).size === statement.rules.length;
 }

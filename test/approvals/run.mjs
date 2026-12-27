@@ -32,7 +32,11 @@ const fixture = await compiledWorker(scratch, root, false, false, "p-approval.ya
 
 async function run(test, options = {}) {
   const calls = new Map(tools.map(tool => [tool, 0]));
-  const fake = fakeSupport(options.upstream, calls);
+  const arrived = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const fake = fakeSupport(options.upstream, calls, options.slow ? async tool => {
+    if (tool === mfa) { arrived.resolve(); await release.promise; }
+  } : undefined);
   fake.listen(0, "127.0.0.1");
   await once(fake, "listening");
   const storage = resolve(scratch, "storage-" + randomUUID());
@@ -53,8 +57,14 @@ async function run(test, options = {}) {
   try {
     let url = new URL("/mcp", await runtime.ready).href;
     const connector = { gateway: url, agent_id: "agent:run-l3", key_id: keyId, private_jwk: agent.private_jwk };
-    const newSession = (limit = 30, duration = 240_000) => openSession(connector, owner,
-      { task_ref: "FIXTURE-APR", allowed_tools: tools, action_limit: limit, expiry: new Date(Date.now() + duration).toISOString() });
+    const sessions = [];
+    const newSession = async (limit = 30, duration = 240_000) => {
+      const opened = await openSession(connector, owner, {
+        task_ref: "FIXTURE-APR", allowed_tools: tools, action_limit: limit, expiry: new Date(Date.now() + duration).toISOString()
+      });
+      sessions.push(opened.session_id);
+      return opened;
+    };
     const session = await newSession(options.limit, options.duration);
     const restart = async (replacement, registry) => {
       await runtime.dispose();
@@ -93,8 +103,15 @@ async function run(test, options = {}) {
     const storageSnapshot = async () => (await fetch(new URL("/__test-storage", url), {
       method: "POST", body: JSON.stringify({ sessionId: session.session_id })
     })).json();
-    await test({ calls, send, session, newSession, request, prompt, initialise, prepared, exportRecord, shift, restart, storageSnapshot });
+    await test({ calls, send, session, newSession, request, prompt, initialise, prepared, exportRecord, shift, restart, storageSnapshot,
+      arrived: arrived.promise, release: release.resolve });
+    for (const id of sessions) {
+      const record = await exportSession(owner, url, id);
+      const verified = await verifyExport(record, trusted);
+      assert.ok(verified.valid, "Record failed offline verification: " + verified.reason);
+    }
   } finally {
+    release.resolve();
     await runtime.dispose();
     await new Promise(done => fake.close(done));
   }
@@ -163,13 +180,15 @@ async function expiryCase(ctx) {
   count(ctx, 0);
 }
 
-async function readForDecision(ctx, local) {
+async function readForDecision(ctx, local, time = Date.now(), key = approver) {
   const input = { purpose: "contextboundary-approval/read/v1", session_id: ctx.session.session_id,
-    request_id: local.request_id, role, key_id: approver.key_id, time: new Date().toISOString() };
-  const { result } = await gatewayClient(ctx.session)("boundary/approval.read",
-    { ...input, signature: await signGatewaySeal(approver, input) });
+    request_id: local.request_id, role, key_id: approver.key_id, time: new Date(time).toISOString() };
+  const reply = await gatewayClient(ctx.session)("boundary/approval.read",
+    { ...input, signature: await signGatewaySeal(key, input) });
+  if (!reply.result) return reply;
+  const { result } = reply;
   const { session_id, request_id, agent_id, action_hash, rules, policy_hash } = result;
-  return { result: { session_id, request_id, agent_id, action_hash, rules, policy_hash, role } };
+  return { result: { session_id, request_id, agent_id, action_hash, rules, policy_hash, role }, review: result };
 }
 async function submit(ctx, statement) {
   return gatewayClient(ctx.session)("boundary/approval.decide", { ...statement, signature: await signGatewaySeal(approver, statement) });
@@ -360,14 +379,102 @@ async function edgeCases() {
   });
 }
 
-try {
-  for (const [id, test, options] of cases) {
-    await run(test, options);
-    console.log("S-APR-" + String(id).padStart(2, "0") + " PASS");
+const clockMessage = "The clock on this computer differs too much from the gateway. Correct it and try again.";
+
+async function roundTwo() {
+  const failures = [];
+  async function check(name, test, options) {
+    try {
+      await run(test, options);
+      console.log("PASS " + name);
+    } catch (error) {
+      failures.push(new Error(name + ": " + error.message));
+    }
   }
-  await edgeCases();
-  await run(approvalBindingChecks);
-  console.log("Approval storage, concurrency, command and export checks passed.");
+  await check("slow response after expiry", async ctx => {
+    await ctx.initialise();
+    const local = await ctx.request();
+    const { result } = await readForDecision(ctx, local);
+    const now = Date.now();
+    const decision = { ...result, purpose: APPROVAL_DECIDE, decision: "approve", key_id: approver.key_id,
+      time: new Date(now).toISOString(), end_time: new Date(now + 30_000).toISOString() };
+    assert.ok((await submit(ctx, decision)).result?.statement);
+    const sending = ctx.send(mfa);
+    await Promise.race([ctx.arrived, sending.then(() => assert.fail("Call did not reach the slow tool"))]);
+    await ctx.shift(60_000);
+    ctx.release();
+    const reply = await sending;
+    assert.ok(reply.result?.content);
+    const record = await ctx.exportRecord();
+    const authorised = record.entries.find(entry => entry.kind === "authorisation" && entry.receipt.events[1].approval);
+    const outcome = record.entries.find(entry => entry.kind === "outcome" && entry.receipt.events[1].approval);
+    assert.ok((await verifyExport(record, trusted)).valid, (await verifyExport(record, trusted)).reason);
+    assert.equal(authorised.receipt.events[1].timestamp, outcome.receipt.events[1].timestamp);
+    assert.ok(Date.parse(outcome.receipt.events[2].timestamp) > Date.parse(decision.end_time));
+    count(ctx, 1);
+  }, { slow: true });
+  for (const seconds of [-5, -240, 1, 20, 40]) {
+    await check("approver clock " + seconds + " seconds", async ctx => {
+      await ctx.initialise();
+      const local = await ctx.request();
+      const ordinaryRead = await readForDecision(ctx, local);
+      const read = await readForDecision(ctx, local, Date.now() + seconds * 1000);
+      const now = Date.now();
+      const decision = { ...ordinaryRead.result, purpose: APPROVAL_DECIDE, decision: "approve", key_id: approver.key_id,
+        time: new Date(now + seconds * 1000).toISOString(), end_time: new Date(now + 100_000).toISOString() };
+      const answer = await submit(ctx, decision);
+      if (seconds === 40) {
+        for (const reply of [read, answer]) assert.equal(reply.error?.explanation?.text, clockMessage);
+        const unauthenticated = await readForDecision(ctx, local, now + 40_000, { private_jwk: agent.private_jwk });
+        assert.equal(unauthenticated.error?.data?.reason, "approval_refused");
+        held(await ctx.send(mfa)); count(ctx, 0);
+      } else {
+        assert.ok(read.result);
+        assert.ok(answer.result?.statement);
+        assert.ok((await ctx.send(mfa)).result?.content);
+        count(ctx, 1);
+      }
+    });
+  }
+  await check("unknown-outcome review", async ctx => {
+    await ctx.prepared();
+    assert.equal((await ctx.send(mfa)).error?.data?.reason, "outcome_unknown");
+    const local = await ctx.request();
+    const read = await readForDecision(ctx, local);
+    assert.equal(read.review.earlier, reset);
+    assert.equal(read.review.earlier_calls[0].outcome, "authorised, outcome unknown");
+    let screen;
+    await assert.rejects(reviewApproval(approver, local, { show(text) { screen = text; }, ask() { return ""; } }),
+      /Type approve or decline/u);
+    assert.match(screen, /Why it was held: reset-user-password was already allowed/u);
+    assert.match(screen, /Earlier identical calls: WARNING: The same call was already allowed at .*, and its result is unknown\. It may have run\. Check the target system before you approve\./u);
+    assert.ok(screen.indexOf("Arguments:") < screen.indexOf("Why it was held:"));
+    assert.ok(screen.indexOf("If you approve:") < screen.indexOf("Technical details:"));
+    count(ctx, 1);
+  }, { failure: "outcome" });
+  await check("known-outcome review", async ctx => {
+    await approveAndSend(ctx);
+    const local = await ctx.request();
+    let screen;
+    await assert.rejects(reviewApproval(approver, local, { show(text) { screen = text; }, ask() { return ""; } }),
+      /Type approve or decline/u);
+    assert.match(screen, /Earlier identical calls: The same call was already sent at .*, and a result came back\./u);
+    count(ctx, 1);
+  });
+  if (failures.length) throw new AggregateError(failures, "Approval second-round checks failed");
+}
+
+try {
+  if (!process.argv.includes("--round-two-only")) {
+    for (const [id, test, options] of cases) {
+      await run(test, options);
+      console.log("S-APR-" + String(id).padStart(2, "0") + " PASS");
+    }
+    await edgeCases();
+    await run(approvalBindingChecks);
+    console.log("Approval storage, concurrency, command and export checks passed.");
+  }
+  await roundTwo();
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 });
 }

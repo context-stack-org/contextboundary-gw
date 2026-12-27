@@ -263,7 +263,8 @@ async function edgeCases() {
     const after = await ctx.storageSnapshot();
     assert.deepEqual(after.deferred, before);
     delete after.deferred;
-    assert.ok(!JSON.stringify(after).includes(payload.user));
+    for (const secret of [payload.user, approver.private_jwk.d, gateway.private_jwk.d, agent.private_jwk.d,
+      owner.bootstrap_key, owner.export_key]) assert.ok(!JSON.stringify(after).includes(secret));
     assert.ok(!JSON.stringify(await ctx.exportRecord()).includes(payload.user));
   });
   await run(async ctx => {

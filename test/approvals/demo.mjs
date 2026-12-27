@@ -87,8 +87,7 @@ export async function demo() {
     const verified = await verifyExport(record, publicKeys);
     assert.equal(verified.valid, true, JSON.stringify(verified));
     assert.deepEqual(verified.approvals_without_use, []);
-    assert.ok(!JSON.stringify(record).includes(args.user));
-    console.log([
+    const output = [
       "Password reset: allowed.",
       "MFA change: held. No MFA call reached the fake server.",
       "The demo reviewed the full call and approved it. No call was sent by the approval.",
@@ -96,7 +95,12 @@ export async function demo() {
       "MFA change sent a third time: held.",
       "Fake support server calls: password reset 1, MFA change 1.",
       "Owner export verified offline."
-    ].join("\n"));
+    ].join("\n");
+    for (const secret of [args.user, approver.private_jwk.d, session.private_jwk.d, gatewayKey.gateway.private_jwk.d,
+      owner.bootstrap_key, owner.export_key]) {
+      assert.ok(!JSON.stringify([output, record]).includes(secret), "The demo or export contains private material.");
+    }
+    console.log(output);
   } finally {
     if (client) await client.close();
     if (runtime) await runtime.dispose();

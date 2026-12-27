@@ -17,7 +17,7 @@ import { exportSession, openSession } from "../../connector/owner.mjs";
 import { makePrivateDirectory } from "../../connector/private-files.mjs";
 import { reasons, explain } from "../../src/reasons.js";
 import { verifyReceipt } from "../../src/audit/receipts.js";
-import { exportProof, verifyExport } from "../../src/audit/session-record.js";
+import { appendEntry, exportProof, readExport, verifyExport } from "../../src/audit/session-record.js";
 import { createEphemeralR6Fixtures, ownerProof, signedHeaders, thirdPartyPublicKeys } from "../helpers/r6.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -275,6 +275,24 @@ async function compareBaseline(current) {
   assert.deepEqual(await sample(current), await sample(baseline));
 }
 
+async function verifyUnopenedOwnerScope() {
+  const map = new Map();
+  const txn = {
+    async get(key) { return map.get(key); },
+    async put(key, value) { map.set(key, value); },
+    async list({ prefix }) { return new Map([...map].filter(([key]) => key.startsWith(prefix))); }
+  };
+  const storage = { transaction: operation => operation(txn) };
+  const add = accountable_owner => appendEntry(storage, { kind: "stopped", receipt: { events: [{}, { accountable_owner }] } });
+  const request = { owner: owner.role, session_id: randomUUID(), nonce: randomUUID(), timestamp: new Date().toISOString() };
+  await add(owner.role);
+  assert.equal((await readExport(storage, request)).session_state, "unopened");
+  await add("role:second-owner");
+  for (const role of [owner.role, "role:second-owner"]) {
+    assert.equal(await readExport(storage, { ...request, owner: role, nonce: randomUUID() }), null);
+  }
+}
+
 async function reasonCoverage() {
   const files = ["src/policy/compile/boundary.rego", "src/policy/evaluator.js", "src/worker.js", "src/intent/session.js"];
   const allowed = new Set(["tier_satisfied", "suspension_reroute", "egress_within_boundary", "discovery_filtered",
@@ -313,6 +331,7 @@ try {
   console.log("All four storage and stop checks passed.");
   await ownerAndRecord(fixture);
   console.log("Record alteration, owner proof, replay, concurrent calls and privacy checks passed.");
+  await verifyUnopenedOwnerScope();
   await reasonCoverage();
   console.log("Fixed reason coverage passed.");
 } finally {

@@ -44,6 +44,8 @@ export async function readExport(storage, request) {
     if (await txn.get(nonceKey)) return null;
     const entries = [...(await txn.list({ prefix: "proof:entry:" })).values()];
     if (entries.length !== head.count) throw new Error("Stored record is incomplete");
+    // Before an envelope binds the session, all recorded identities must agree on the accountable role.
+    if (!state && entries.some(entry => entry.receipt?.events?.[1]?.accountable_owner !== owner)) return null;
     await txn.put(nonceKey, true);
     return {
       version: VERSION, session_id: request.session_id, accountable_owner: owner,

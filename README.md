@@ -102,6 +102,8 @@ Optional session rules use a deployment-bound policy and an open session. The P-
 
 A `tools/call` invocation with a `modify` decision now forwards the transformed invocation upstream, as specified in Boundary Policy §3.9. Previously, the gateway returned without dispatch. The current valid policy vocabulary cannot reach this outcome on an invocation. The invoke checks use bound identity, capability, source, tier, and session controls, and the transform path preserves the action type and capability. Response egress can still be modified under R4.
 
+Run `npm run test:approval-guards` to check that the approval tests notice when nine approval checks are broken one at a time in temporary copies. The command passes only when the unmodified tests pass and the tests notice every break. It does not cover other checks in the gateway.
+
 ## Version 2.0.0: breaking changes
 
 - `step_up` replaces `approve` as the R1–R5 approval decision (ContextBoundary policy spec v0.6.0). Policy source may still say `approve`; the compiler normalises it, and the policy hash is unchanged.

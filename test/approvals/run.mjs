@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { approvalWindow, APPROVAL_DECIDE, decisionFresh } from "../../src/audit/approval-proof.js";
 import { signGatewaySeal } from "../../src/identity/gateway-key.js";
-import { verifyExport } from "../../src/audit/session-record.js";
+import { sealExport, verifyExport } from "../../src/audit/session-record.js";
+import { canonicalize, sha256Hex } from "../../src/intent/canonical.js";
 import { gatewayClient } from "../../connector/http.mjs";
 import { reviewApproval, setupApprover } from "../../connector/approver.mjs";
 import { exportSession, openSession } from "../../connector/owner.mjs";
@@ -174,6 +175,38 @@ async function submit(ctx, statement) {
   return gatewayClient(ctx.session)("boundary/approval.decide", { ...statement, signature: await signGatewaySeal(approver, statement) });
 }
 
+async function sealFixtureEntries(record, bodies) {
+  const entries = [];
+  let prev_hash = null;
+  for (const body of bodies) {
+    const entry = { ...body, index: entries.length, prev_hash };
+    const hash = await sha256Hex(canonicalize(entry));
+    entries.push({ ...entry, hash });
+    prev_hash = hash;
+  }
+  const { entries: original, signature, gateway_key_id, ...header } = record;
+  return sealExport({ ...header, entries, final_hash: prev_hash, entry_count: entries.length },
+    { key_id: gatewayKeyId, private_jwk: gateway.private_jwk });
+}
+
+async function approvalBindingChecks(ctx) {
+  await approveAndSend(ctx);
+  const record = await ctx.exportRecord();
+  const originals = record.entries.map(({ index, hash, prev_hash, ...entry }) => entry);
+  const decision = originals.findIndex(entry => entry.kind === "approval-decision");
+  const approved = originals.find(entry => entry.kind === "authorisation" && entry.receipt.events[1].approval);
+  const without = originals.slice(0, decision).concat(originals.slice(decision + 1)
+    .filter(entry => entry.kind !== "outcome"));
+  assert.match((await verifyExport(await sealFixtureEntries(record, without), trusted)).reason, /recorded decision/u);
+  const reordered = [...originals.slice(0, decision), approved, originals[decision]];
+  assert.match((await verifyExport(await sealFixtureEntries(record, reordered), trusted)).reason, /recorded decision/u);
+  const reused = originals.filter(entry => entry.kind !== "outcome").concat(approved);
+  assert.match((await verifyExport(await sealFixtureEntries(record, reused), trusted)).reason, /more than once/u);
+  const copied = structuredClone(originals.slice(0, decision + 1));
+  copied.at(-1).statement.session_id = randomUUID();
+  assert.match((await verifyExport(await sealFixtureEntries(record, copied), trusted)).reason, /recorded hold/u);
+}
+
 async function edgeCases() {
   const start = Date.parse("2026-12-27T00:00:00.000Z");
   const end = start + 60_000;
@@ -332,6 +365,7 @@ try {
     console.log("S-APR-" + String(id).padStart(2, "0") + " PASS");
   }
   await edgeCases();
+  await run(approvalBindingChecks);
   console.log("Approval storage, concurrency, command and export checks passed.");
 } finally {
   await rm(scratch, { recursive: true, force: true, maxRetries: 4, retryDelay: 250 });

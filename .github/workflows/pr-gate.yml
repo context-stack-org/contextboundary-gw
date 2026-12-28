@@ -47,4 +47,6 @@ jobs:
       - run: npm run test:session-proof
       - run: npm run test:approvals
       - run: npm run test:approval-guards
+      - run: node test/subjects/compiler.mjs
+      - run: node test/subjects/ordering.mjs
       - run: npm audit --audit-level=high

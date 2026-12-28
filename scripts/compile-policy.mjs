@@ -3,6 +3,7 @@ import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { validateSubjectRules } from "../src/intent/subject-policy.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const inputPath = resolve(root, process.argv[2] ?? "policy/boundary-policy.yaml");
@@ -16,6 +17,7 @@ const opaBin = process.env.OPA_BIN ?? "opa";
 const policy = parse(await readFile(inputPath, "utf8"));
 const detectorSets = JSON.parse(await readFile(detectorSetsPath, "utf8"));
 validatePolicy(policy);
+validateSubjectRules(policy);
 
 const tierOrdinals = Object.fromEntries(policy.tiers.map((tier, index) => [tier.id, index]));
 const egressProtection = { I: 3, II: 2, III: 1 };
@@ -53,7 +55,8 @@ const data = {
     }
   ])),
   audit: policy.audit,
-  ...(policy.session_rules ? { session_rules: policy.session_rules } : {})
+  ...(policy.session_rules ? { session_rules: policy.session_rules } : {}),
+  ...(policy.subject_rules ? { subjects: policy.subjects, subject_rules: policy.subject_rules } : {})
 };
 
 await rm(buildDir, { recursive: true, force: true });

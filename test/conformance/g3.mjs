@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, copyFile, readFile, writeFile, rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { parse, stringify } from "yaml";
@@ -131,7 +131,12 @@ export async function compileVariant(change, rejects=false) {
   const folder=await mkdtemp(resolve(root,"node_modules/.g3-"));
   try {
     for(const dir of ["scripts","policy","src/policy/compile"]) await mkdir(resolve(folder,dir),{recursive:true});
-    for(const filename of ["scripts/compile-policy.mjs","policy/egress-detectors.json","src/policy/compile/boundary.rego"]) await copyFile(resolve(root,filename),resolve(folder,filename));
+    for (const filename of ["scripts/compile-policy.mjs", "policy/egress-detectors.json",
+      "src/policy/compile/boundary.rego", "src/intent/subject-policy.js"]) {
+      const destination = resolve(folder, filename);
+      await mkdir(dirname(destination), { recursive: true });
+      await copyFile(resolve(root, filename), destination);
+    }
     const variant=parse(source); change(variant); await writeFile(resolve(folder,"policy/boundary-policy.yaml"),stringify(variant));
     try {execFileSync(process.execPath,[resolve(folder,"scripts/compile-policy.mjs")],{cwd:folder,stdio:"pipe"});}
     catch(e) {

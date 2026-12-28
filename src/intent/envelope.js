@@ -33,12 +33,12 @@ export async function validateIntentEnvelope(envelope, identity, sessionId) {
   return { valid: true, envelope: frozen, envelope_hash: envelopeHash };
 }
 
-export function evaluateIntentEnvelope({ envelope, priorActionTrace = [], action, baseResult, capability }) {
+export function evaluateIntentEnvelope({ envelope, priorActionTrace = [], action, baseResult, capability, now }) {
   if (baseResult.decision === "deny") {
     return { result: withEnvelopeFields(baseResult, false, "base_policy"), traceEventType: eventTypeFor(action), drift: false };
   }
 
-  const violation = envelopeViolation({ envelope, priorActionTrace, action, baseResult, capability });
+  const violation = envelopeViolation({ envelope, priorActionTrace, action, baseResult, capability, now });
   if (!violation) {
     const nearEdge = isNearEdge(envelope, priorActionTrace, baseResult);
     return { result: withEnvelopeFields(baseResult, true, null), traceEventType: eventTypeFor(action), drift: nearEdge };
@@ -75,7 +75,7 @@ export function driftReviewThreshold(envelope) {
   return envelope?.limits?.drift_review_threshold ?? DEFAULT_DRIFT_REVIEW_THRESHOLD;
 }
 
-function envelopeViolation({ envelope, priorActionTrace, action, baseResult, capability }) {
+function envelopeViolation({ envelope, priorActionTrace, action, baseResult, capability, now }) {
   if (!["invoke", "egress", "discover"].includes(action?.type)) return null;
   const authorized = envelope.authorized;
   if (action?.type !== "discover" && !authorized.capabilities.includes(action?.capability)) return "capability";
@@ -84,7 +84,7 @@ function envelopeViolation({ envelope, priorActionTrace, action, baseResult, cap
   if (action?.type === "egress" && protectionFor(baseResult.egress_tier_seen) < protectionFor(authorized.egress_tier_ceiling)) return "egress";
   if (tierFor(baseResult.effective_tier) > tierFor(authorized.autonomy_tier_ceiling)) return "autonomy";
   if (priorActionTrace.length >= envelope.limits.max_actions) return "budget";
-  if (Date.now() >= Date.parse(envelope.limits.expires_at)) return "expiry";
+  if (Math.max(now ?? 0, Date.now()) >= Date.parse(envelope.limits.expires_at)) return "expiry";
   return null;
 }
 

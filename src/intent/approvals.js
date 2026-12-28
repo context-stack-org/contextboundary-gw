@@ -11,6 +11,7 @@ const sameRules = (a, b) => canonicalize(a) === canonicalize(b);
 const sameCall = (a, b) => a.agent_id === b.agent_id && a.action_hash === b.action_hash;
 const previous = async txn => [...(await txn.list({ prefix })).values()];
 const current = (row, hash, matches) => row.policy_hash === hash && eligible(matches) && sameRules(row.rules, matchedIds(matches));
+const reviewable = (row, hash, matchesFor) => row.reasons ? row.policy_hash === hash : current(row, hash, matchesFor(row.tool));
 
 export async function approvalFor(txn, context, action, evaluated, env, policy) {
   const { session_id, agent_id, policy_hash } = context;
@@ -27,16 +28,20 @@ export async function approvalFor(txn, context, action, evaluated, env, policy) 
     if (!await verifyStatement(statement, approver)) continue;
     const now = Date.now();
     if (now >= Date.parse(statement.end_time)) continue;
+    const decidedAt = evaluated.subjectDecidedAt ? Date.parse(evaluated.subjectDecidedAt) : now;
+    // The recorded approval establishes order. The approver clock may differ.
+    if (evaluated.subjectDecidedAt && decidedAt >= Date.parse(statement.end_time)) continue;
     await txn.put(key(row.request_id), { ...row, used: true });
-    return { approval: statement, approvalDecidedAt: new Date(now).toISOString() };
+    return { approval: statement, approvalDecidedAt: new Date(decidedAt).toISOString() };
   }
   return {};
 }
 
 export async function recordHold(txn, request, receipt, hash, matchesFor) {
   const rows = await previous(txn);
-  const open = rows.filter(row => !row.statement && current(row, hash, matchesFor(row.tool)));
-  const existing = open.find(row => sameCall(row, request) && row.session_id === request.session_id);
+  const open = rows.filter(row => !row.statement && reviewable(row, hash, matchesFor));
+  const existing = open.find(row => sameCall(row, request) && row.session_id === request.session_id
+    && (!row.reasons && !request.reasons || sameRules(row.rules, request.rules)));
   const row = existing ?? (open.length < 10 ? {
     ...request, request_id: crypto.randomUUID(), held_time: new Date().toISOString()
   } : null);
@@ -64,7 +69,7 @@ export async function approverAccess(txn, statement, sessionId, receivedAt, env,
   const end = state?.envelope?.limits?.expires_at;
   const actions_left = Math.max(0, (state?.envelope?.limits?.max_actions ?? 0) - (state?.prior_action_trace?.length ?? 0));
   const usable = actions_left > 0 && now < Date.parse(end);
-  const upToDate = current(row, hash, matchesFor(state, row.tool));
+  const upToDate = reviewable(row, hash, tool => matchesFor(state, tool));
   if (statement.purpose === APPROVAL_READ) {
     const entries = [...(await txn.list({ prefix: "proof:entry:" })).values()];
     const outcomes = new Map(entries.filter(entry => entry.kind === "outcome").map(entry => [entry.authorisation_index, entry.receipt.events.at(-2)]));

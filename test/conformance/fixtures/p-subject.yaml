@@ -1,0 +1,91 @@
+apiVersion: contextboundary/v0
+kind: BoundaryPolicy
+metadata:
+  name: P-SUBJECT
+  description: Subject sequence conformance fixture
+  default_decision: deny
+tiers: [{ id: T0 }, { id: T1 }, { id: T2 }, { id: T3 }]
+egress_tiers: [{ id: I }, { id: II }, { id: III }]
+egress_detectors: []
+identities:
+  - id: agent:run-l3
+    accountable_owner: role:run-lead-apac
+    autonomy_tier: T3
+    trusted_sources: [mcp:self]
+    endpoint: primary
+    agent_keys:
+      - key_id: agent:run-l3-ed25519-v1
+        public_jwk: { kty: OKP, crv: Ed25519, x: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURA }
+  - id: agent:run-l3-other
+    accountable_owner: role:run-lead-apac
+    autonomy_tier: T3
+    trusted_sources: [mcp:self]
+    endpoint: primary
+    agent_keys:
+      - key_id: agent:run-l3-other-ed25519-v1
+        public_jwk: { kty: OKP, crv: Ed25519, x: 5_GNOW_57PoeWEs0sX3GtXimIb69A2rW59I5zac7gIo }
+  - id: agent:run-l1
+    accountable_owner: role:run-lead-apac
+    autonomy_tier: T1
+    trusted_sources: [mcp:self]
+    endpoint: primary
+    agent_keys:
+      - key_id: agent:run-l1-ed25519-v1
+        public_jwk: { kty: OKP, crv: Ed25519, x: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURA }
+capabilities:
+  - { id: reset-user-password, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: change-mfa-device, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: change-supplier-bank-details, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: release-supplier-payment, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: disable-account-alerts, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: view-status, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+endpoints:
+  - { id: primary, continuity_class: domestic, zone: II, fallbacks: [] }
+audit: { emit: [], sink: analytics-engine }
+subjects:
+  - id: user-account
+    label: user account
+    match: ascii_case_insensitive
+    from:
+      reset-user-password: [payload, user]
+      change-mfa-device: [payload, user]
+      disable-account-alerts: [payload, user]
+  - id: supplier
+    label: supplier
+    from:
+      change-supplier-bank-details: [payload, supplier]
+      release-supplier-payment: [payload, supplier]
+subject_rules:
+  - id: account-takeover-any-session
+    subject: user-account
+    first: [reset-user-password]
+    then: [change-mfa-device]
+    any_order: true
+    within_hours: 24
+    approvable: true
+  - id: protect-supplier-payment
+    subject: supplier
+    first: [change-supplier-bank-details]
+    then: [release-supplier-payment]
+    within_hours: 24
+  - id: protect-account-alerts
+    subject: user-account
+    first: [disable-account-alerts]
+    then: [change-mfa-device]
+    within_hours: 24
+    outcome: deny
+session_rules:
+  - id: protect-mfa-in-session
+    first: [disable-account-alerts]
+    then: [reset-user-password, change-mfa-device]
+    approvable: true
+remediation:
+  transforms: []
+  rules: []
+  defer_rules:
+    - id: wait-for-device
+      action_type: invoke
+      capability: change-mfa-device
+      when: { path: [payload, ready], equals: false }
+      resume_condition: device-ready
+      resume_path: [payload, ready]

@@ -1,6 +1,6 @@
 {
   "name": "contextboundary-gw",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "private": true,
   "type": "module",
   "description": "ContextBoundary MCP gateway with compiled policy enforcement.",
@@ -24,7 +24,10 @@
     "test:session-proof": "node test/stage-one/demo.mjs && node test/stage-one/checks.mjs",
     "demo:approvals": "node scripts/demo-approvals.mjs",
     "test:approvals": "node scripts/demo-approvals.mjs && node test/approvals/run.mjs",
-    "test:approval-guards": "node test/approvals/guards.mjs"
+    "test:approval-guards": "node test/approvals/guards.mjs",
+    "test:subject-rules": "node test/subjects/compiler.mjs && node test/subjects/ordering.mjs && node test/subjects/values.mjs && node test/subjects/replay.mjs && node test/subjects/run.mjs",
+    "test:subject-guards": "node test/subjects/guards.mjs",
+    "demo:subject-rules": "node test/subjects/run.mjs --demo"
   },
   "dependencies": {
     "@open-policy-agent/opa-wasm": "^1.10.0",

@@ -29,11 +29,16 @@ function formatReview(review, local, key) {
     ? "WARNING: The same call was already allowed at " + localTime(call.time)
       + ", and its result is unknown. It may have run. Check the target system before you approve."
     : "The same call was already sent at " + localTime(call.time) + ", and a result came back.");
+  const reasons = review.reasons?.map(reason => reason.label
+    ? line(reason.capability) + " was already allowed for the same " + line(reason.label)
+      + " at " + localTime(reason.timestamp) + (reason.same_session ? ", in this session" : ", in another session")
+      + (reason.different_agent ? ", by another agent" : "") + ", and the two together can be risky."
+    : line(reason.capability) + " was already allowed in this session, and the two together can be risky.");
   return [
     "Request " + line(review.request_id),
     "Tool: " + line(review.tool),
     "Arguments: " + display(local.arguments),
-    "Why it was held: " + line(review.earlier) + " was already allowed in this session, and the two together can be risky.",
+    "Why it was held: " + (reasons?.join("\n") ?? line(review.earlier) + " was already allowed in this session, and the two together can be risky."),
     "Agent: " + line(review.agent_id),
     "Task reference: " + line(review.task_ref),
     "Held at: " + localTime(review.held_time),

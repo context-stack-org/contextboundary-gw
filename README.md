@@ -177,7 +177,7 @@ The task JSON needs `task_ref`, `allowed_tools`, `action_limit` and an ISO 8601 
 
 An export describes the session up to the recorded point. If an authorisation has no matching outcome, the verifier reports “authorised, outcome unknown.” It may have run. Check the target system before trying again. An outcome records the gateway's decision on an upstream response. Verify the result in the target system when you need proof of the work itself.
 
-Session exports and legacy deferrals have no automatic expiry in this stage. A persistent local gateway retains its records until its storage is removed. The support demo uses temporary storage and removes it at teardown. If the owner and agent share one Windows user, that account can read both sets of credentials. An agent that can reach a tool directly can act outside the gateway. An operator with the gateway signing key could rewrite history. The verifier detects changes relative to the signed export and trusted public keys.
+Session records and deferred calls are not deleted automatically. A persistent local gateway retains its records until its storage is removed. The support demo uses temporary storage and removes it at teardown. If the owner and agent share one Windows user, that account can read both sets of credentials. An agent that can reach a tool directly can act outside the gateway. An operator with the gateway signing key could rewrite history. The verifier detects changes relative to the signed export and trusted public keys.
 
 ## Approve one later call
 

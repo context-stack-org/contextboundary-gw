@@ -273,10 +273,10 @@ function approverName(role, env) {
   return role.replace(/^role:/u, "").replaceAll(/[-_:]/gu, " ");
 }
 
-function approvalExplanation({ request, waiting, declined, earlier, role, subject }, env) {
+function approvalExplanation({ request, waiting, declined, earlier, role, subject }, env, code) {
   const who = approverName(role, env);
-  if (declined) return { code: "session_sequence", text: who + " declined this call. It was not sent. Do not send it again." };
-  if (!request) return { code: "session_sequence", text: "This call was held and not sent. The session has too many open approval requests." };
+  if (declined) return { code, text: who + " declined this call. It was not sent. Do not send it again." };
+  if (!request) return { code, text: "This call was held and not sent. The session has too many open approval requests." };
   const number = request.request_id;
   const cause = subject ? earlier + " was recently allowed for the same " + subject
     : earlier + " was already allowed in this session";
@@ -284,7 +284,7 @@ function approvalExplanation({ request, waiting, declined, earlier, role, subjec
     ? "This call is still waiting for " + who + " and was not sent. Request " + number + ". Sending it again does not speed it up."
     : "This call was held and not sent. " + cause + ", and the two together can be risky. "
       + who + " must approve it. Request " + number + ". Wait for the approval, then send the same call once.";
-  return { code: subject ? "subject_sequence" : "session_sequence", text };
+  return { code, text };
 }
 
 function subjectExplanation(result, context) {
@@ -399,7 +399,7 @@ async function handleToolCall(message, headers, env, ctx) {
     emitAudit(env, invoke.audit, invoke.receipt, ctx);
     return jsonRpcResult(message.id ?? null, { ...invoke.result, audit: invoke.audit, receipt: invoke.receipt,
       ...(approval?.request ? { approval_request: { id: approval.request.request_id, role: approval.role } } : {})
-    }, "before-send", approval ? approvalExplanation(approval, env) : formatted);
+    }, "before-send", approval ? approvalExplanation(approval, env, invoke.receipt.events[1].reason) : formatted);
   }
 
   const forwarded = invoke.executionAction ?? action;

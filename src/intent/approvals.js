@@ -29,8 +29,8 @@ export async function approvalFor(txn, context, action, evaluated, env, policy) 
     const now = Date.now();
     if (now >= Date.parse(statement.end_time)) continue;
     const decidedAt = evaluated.subjectDecidedAt ? Date.parse(evaluated.subjectDecidedAt) : now;
-    if (evaluated.subjectDecidedAt && (decidedAt < Date.parse(statement.time)
-      || decidedAt >= Date.parse(statement.end_time))) continue;
+    // The recorded approval establishes order. The approver clock may differ.
+    if (evaluated.subjectDecidedAt && decidedAt >= Date.parse(statement.end_time)) continue;
     await txn.put(key(row.request_id), { ...row, used: true });
     return { approval: statement, approvalDecidedAt: new Date(decidedAt).toISOString() };
   }

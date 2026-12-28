@@ -126,11 +126,11 @@ async function age(context, name, payload, ms) {
   assert.equal((await testControl({ kind: "age", key: await subjectKey(name, payload, context), ms })).status, 204);
 }
 
-async function approve(result, context, name, payload, show = () => {}) {
+async function approve(result, context, name, payload, show = () => {}, choice = "approve") {
   assert.ok(result.approval_request);
   return reviewApproval(approver, {
     request_id: result.approval_request.id, session_id: context.session_id, gateway: url, tool: name, arguments: payload
-  }, { show, ask: () => "approve" });
+  }, { show, ask: () => choice });
 }
 
 async function resume(context, deferred, value) {
@@ -528,25 +528,115 @@ async function timing(compiled) {
   }
 }
 
+async function approvalHold(kind) {
+  const first = await session(), second = await session(otherId), payload = user();
+  if (kind !== "subject") allowed(await send(second, alerts, user()));
+  if (kind !== "session-only") allowed(await send(first, reset, payload));
+  const result = await send(second, mfa, payload);
+  held(result, kind === "subject" ? "subject_sequence" : "session_sequence");
+  return { second, payload, result };
+}
+
+async function approvalClock(compiled) {
+  await launch(compiled);
+  const failures = [];
+  for (const kind of ["subject", "mixed", "session-only"]) {
+    for (const seconds of [5, 20, -240]) {
+      const label = `Approval clock ${kind} ${seconds}s`;
+      const firstSession = sessions.length, firstOutput = outputs.length;
+      const baseline = calls.get(mfa);
+      try {
+        const { second, payload, result } = await approvalHold(kind);
+        const RealDate = Date;
+        let statement;
+        try {
+          globalThis.Date = class extends RealDate {
+            constructor(...args) { super(...(args.length ? args : [RealDate.now() + seconds * 1000])); }
+            static now() { return RealDate.now() + seconds * 1000; }
+          };
+          statement = await approve(result, second, mfa, payload);
+        } finally {
+          globalThis.Date = RealDate;
+        }
+        assert.equal(statement.decision, "approve");
+        allowed(await send(second, mfa, payload));
+        const receipt = await outcomeReceipt(second);
+        assert.equal(receipt.events[1].approval.signature, statement.signature);
+        if (seconds > 0) assert.ok(Date.parse(receipt.events[1].timestamp) < Date.parse(statement.time));
+        assert.ok((await replayReceipt(receipt, keys, artifact)).valid);
+        held(await send(second, mfa, payload), result.reason);
+        assert.equal(calls.get(mfa), baseline + 1);
+        await validateEvidence(firstSession, firstOutput);
+        console.log("PASS " + label);
+      } catch (error) {
+        console.error("FAIL " + label + " " + error.message);
+        failures.push(error);
+      }
+    }
+  }
+  await close();
+  assert.equal(failures.length, 0, "Clock regressions");
+}
+
+async function approvalReplyCodes(compiled) {
+  await launch(compiled);
+  const firstSession = sessions.length, firstOutput = outputs.length;
+  for (const kind of ["subject", "mixed", "session-only"]) {
+    const { second, payload, result } = await approvalHold(kind);
+    const baseline = calls.get(mfa);
+    assert.equal((await approve(result, second, mfa, payload, undefined, "decline")).decision, "decline");
+    const declined = await send(second, mfa, payload);
+    assert.equal(declined.explanation.code, declined.receipt.events[1].reason);
+    assert.match(declined.explanation.text, /declined/);
+    assert.equal(calls.get(mfa), baseline);
+  }
+
+  const first = await session(), second = await session(otherId);
+  for (let index = 0; index < 11; index++) {
+    const payload = user();
+    allowed(await send(first, reset, payload));
+    const result = await send(second, mfa, payload);
+    held(result);
+    if (index < 10) {
+      assert.ok(result.approval_request);
+    } else {
+      assert.equal(result.approval_request, undefined);
+      assert.equal(result.explanation.code, result.receipt.events[1].reason);
+      assert.match(result.explanation.text, /too many open approval requests/);
+    }
+  }
+  await validateEvidence(firstSession, firstOutput);
+  await close();
+  console.log("PASS decline and open-request limit explanation codes");
+}
+
 const selected = process.argv.slice(2).map(Number);
 try {
   const compiled = await compiledWorker(scratch, source, false, false, fixture, wrapper);
   if (process.argv.includes("--demo")) await demo();
   else if (process.argv.includes("--timing")) await timing(compiled);
-  else for (const [number, test] of cases) {
-    if (selected.length && !selected.includes(number)) continue;
-    calls.forEach((_, name) => calls.set(name, 0));
-    await launch(compiled, { toolError: number === 12, unavailable: number === 15, slowReceipt: number === 26, race: number === 13 });
-    const firstSession = sessions.length, firstOutput = outputs.length;
-    try {
-      await test(compiled);
-      if (runtime) await validateEvidence(firstSession, firstOutput);
-      console.log("S-SUB-" + String(number).padStart(2, "0") + " PASS");
-    } catch (error) {
-      console.error("S-SUB-" + String(number).padStart(2, "0") + " FAIL " + error.name);
-      throw error;
-    } finally {
-      await close();
+  else if (process.argv.includes("--approval-clock")) await approvalClock(compiled);
+  else if (process.argv.includes("--approval-replies")) await approvalReplyCodes(compiled);
+  else {
+    for (const [number, test] of cases) {
+      if (selected.length && !selected.includes(number)) continue;
+      calls.forEach((_, name) => calls.set(name, 0));
+      await launch(compiled, { toolError: number === 12, unavailable: number === 15, slowReceipt: number === 26, race: number === 13 });
+      const firstSession = sessions.length, firstOutput = outputs.length;
+      try {
+        await test(compiled);
+        if (runtime) await validateEvidence(firstSession, firstOutput);
+        console.log("S-SUB-" + String(number).padStart(2, "0") + " PASS");
+      } catch (error) {
+        console.error("S-SUB-" + String(number).padStart(2, "0") + " FAIL " + error.name);
+        throw error;
+      } finally {
+        await close();
+      }
+    }
+    if (!selected.length) {
+      await approvalClock(compiled);
+      await approvalReplyCodes(compiled);
     }
   }
 } finally {

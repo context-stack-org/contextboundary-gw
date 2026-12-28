@@ -106,8 +106,10 @@ export async function verifyExport(record, keys) {
       return failure("Stored receipt is invalid for this session.");
     const event = body.receipt.events[1];
     if (body.request_id) {
-      if (header.version !== APPROVAL_VERSION || body.kind !== "stopped" || event.reason !== "session_sequence"
-        || event.decision !== "step_up" || !Array.isArray(body.rules) || !body.rules.includes(event.session_rule_id))
+      const rule = event.reason === "session_sequence" ? event.session_rule_id
+        : event.reason === "subject_sequence" ? event.subject_rule_id : undefined;
+      if (header.version !== APPROVAL_VERSION || body.kind !== "stopped" || !rule || event.action?.type === "deferred.resume"
+        || event.decision !== "step_up" || !Array.isArray(body.rules) || !body.rules.includes(rule))
         return failure("Approval request is missing its held action or matching rules.");
       if (!holds.has(body.request_id)) holds.set(body.request_id, {
         session_id: event.session_id, request_id: body.request_id, agent_id: event.agent_id,
@@ -115,7 +117,7 @@ export async function verifyExport(record, keys) {
         rules: body.rules
       });
     }
-    if (event.reason === "session_sequence_approved") {
+    if (["session_sequence_approved", "subject_sequence_approved"].includes(event.reason)) {
       const id = event.approval?.request_id;
       const decision = decisions.get(id);
       if (!decision || canonicalize(event.approval) !== canonicalize(decision) || !matchesApprovedEvent(decision, event))

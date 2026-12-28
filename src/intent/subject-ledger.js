@@ -1,7 +1,7 @@
 const recordPrefix = "subject:";
 const prefixFor = key => recordPrefix + key + ":";
 
-function subjectMatches(rule, previous, current) {
+export function subjectMatches(rule, previous, current) {
   return rule.first.includes(previous) && rule.then.includes(current)
     || rule.any_order === true && rule.then.includes(previous) && rule.first.includes(current);
 }

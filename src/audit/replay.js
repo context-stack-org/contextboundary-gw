@@ -1,3 +1,5 @@
+import { subjectMatches } from "../intent/subject-ledger.js";
+
 // Independent policy replay consumes classifications and policy evidence, never raw payload.
 export function replayDecision(event, artifact) {
   const action = event.action;
@@ -6,6 +8,22 @@ export function replayDecision(event, artifact) {
   const inputs = event.replay_inputs;
   const result = (decision, rule_id) => ({ decision, rule_id });
   if (event.rule_id === "E1") return null; // Cryptographic, not policy replay.
+  if (["subject_unreadable", "subject_record_unavailable"].includes(event.reason)) return null;
+  if (event.reason === "subject_sequence") {
+    if (action?.type === "deferred.resume") return null;
+    const trigger = inputs?.subject_trigger;
+    const timestamp = Date.parse(event.timestamp);
+    const earlier = Date.parse(trigger?.timestamp);
+    if (!event.subject_rule_id || !action?.capability || typeof trigger?.subject_event_id !== "string"
+      || !trigger.subject_event_id || typeof trigger.capability !== "string" || typeof trigger.same_session !== "boolean"
+      || typeof event.timestamp !== "string" || typeof trigger.timestamp !== "string") return null;
+    const rule = artifact.subject_rules?.find(({ id }) => id === event.subject_rule_id);
+    if (action.type !== "invoke" || !rule || !subjectMatches(rule, trigger.capability, action.capability)
+      || !Number.isFinite(timestamp) || !Number.isFinite(earlier)
+      || earlier > timestamp || timestamp - earlier > rule.within_hours * 3_600_000)
+      return result(null, "R3");
+    return result(rule.outcome, "R3");
+  }
   if (event.reason === "session_sequence") {
     if (action?.type === "deferred.resume") return null;
     const trigger = inputs?.session_trigger;
@@ -53,6 +71,22 @@ export function authorityPath(event) {
     tier_in_force: event.tier_in_force, action: event.action, decision: event.decision,
     rule_id: event.rule_id, reason: event.reason, egress_tier_seen: event.egress_tier_seen,
     detector_id: event.detector_id,
-    ...(event.session_rule_id ? { session_rule_id: event.session_rule_id } : {})
+    ...(event.session_rule_id ? { session_rule_id: event.session_rule_id } : {}),
+    ...(event.subject_rule_id ? { subject_rule_id: event.subject_rule_id } : {})
   };
 }
+
+export function approvalRulesCover(event, artifact) {
+  const capability = event.action?.capability;
+  const { rules } = event.approval;
+  const includesSession = rules.some(id => artifact.session_rules?.some(rule => rule.id === id));
+  if ((event.reason === "session_sequence_approved") !== includesSession) return false;
+  return rules.every(id => {
+    const session = artifact.session_rules?.find(rule => rule.id === id);
+    if (session) return approvable(session) && session.then.includes(capability);
+    const subject = artifact.subject_rules?.find(rule => rule.id === id);
+    return subject && approvable(subject)
+      && (subject.then.includes(capability) || subject.any_order === true && subject.first.includes(capability));
+  });
+}
+const approvable = rule => rule.approvable === true && rule.outcome === "step_up";

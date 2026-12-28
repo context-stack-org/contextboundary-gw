@@ -49,4 +49,6 @@ jobs:
       - run: npm run test:approval-guards
       - run: node test/subjects/compiler.mjs
       - run: node test/subjects/ordering.mjs
+      - run: node test/subjects/values.mjs
+      - run: node test/subjects/replay.mjs
       - run: npm audit --audit-level=high

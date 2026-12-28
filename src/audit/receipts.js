@@ -3,7 +3,7 @@ import { canonicalize, hashIntentEnvelope, safeIntentEnvelope, sha256Hex } from 
 import { actionCommitment, verifyAgentReceiptEvent } from "../identity/signatures.js";
 import { signGatewaySeal, verifyGatewaySeal } from "../identity/gateway-key.js";
 
-import { replayDecision, authorityPath } from "./replay.js";
+import { approvalRulesCover, replayDecision, authorityPath } from "./replay.js";
 
 const GENESIS_PREFIX = "cb-audit-genesis";
 
@@ -27,13 +27,16 @@ export async function createSealedReceipt({ sessionId = crypto.randomUUID(), ide
     egress_tier_seen: null, detector_id: null, obligation: null, replay_inputs: {},
     ...(envelope ? { envelope_hash: envelopeContext.envelope_hash, declared_by: envelope.declared_by, expires_at: envelope.limits?.expires_at ?? null } : {})
   });
+  const decidedAt = envelopeContext?.subjectDecidedAt ?? envelopeContext?.approvalDecidedAt;
   const decision = await hashEvent({
-    ...base, ...(envelopeContext?.approvalDecidedAt ? { timestamp: envelopeContext.approvalDecidedAt } : {}), span_id: crypto.randomUUID(), seq: 1, event_type: eventTypeFor(action), prev_hash: start.event_hash, parent_span_id: sessionSpanId,
+    ...base, ...(decidedAt ? { timestamp: decidedAt } : {}), span_id: crypto.randomUUID(), seq: 1, event_type: eventTypeFor(action), prev_hash: start.event_hash, parent_span_id: sessionSpanId,
     action: await actionCommitment(action), decision: result.decision, rule_id: result.rule_id, reason: result.reason,
     egress_tier_seen: result.egress_tier_seen ?? null, detector_id: result.detector_id ?? null, obligation: result.obligation ?? null,
-    replay_inputs: replayInputs(action, result, envelopeContext?.sessionTrigger), in_envelope: result.in_envelope === true, envelope_failing_dimension: result.envelope_failing_dimension ?? null,
+    replay_inputs: replayInputs(action, result, envelopeContext?.sessionTrigger, envelopeContext?.subjectTrigger), in_envelope: result.in_envelope === true, envelope_failing_dimension: result.envelope_failing_dimension ?? null,
     ...(result.reason === "session_sequence" ? { session_rule_id: result.session_rule_id } : {}),
-    ...(result.reason === "session_sequence_approved" ? { approval: result.approval } : {}),
+    ...(result.reason === "subject_sequence" ? { subject_rule_id: result.subject_rule_id } : {}),
+    ...(result.subject_event_id ? { subject_event_id: result.subject_event_id } : {}),
+    ...(["session_sequence_approved", "subject_sequence_approved"].includes(result.reason) ? { approval: result.approval } : {}),
     agent_sig: agentAuth?.agent_sig ?? null, agent_key_id: agentAuth?.agent_key_id ?? null, nonce: agentAuth?.nonce ?? null,
     agent_timestamp: agentAuth?.timestamp ?? null, agent_seq: agentAuth?.seq ?? null,
     ...(r4Context?.original_action_hash ? { original_action_hash: r4Context.original_action_hash } : {}),
@@ -149,13 +152,16 @@ export async function replayReceipt(receipt, publicKeys, artifact) {
   const path = [];
   for (const event of receipt.events.filter(requiresAgentSignature)) {
     if (event.rule_id === "E1") continue;
-    if (event.reason === "session_sequence_approved") {
+    if (event.action?.type === "deferred.resume" && Object.hasOwn(event, "approval"))
+      return invalid("log_policy_divergence", "An approval cannot authorise a resumption.");
+    if (event.reason !== "subject_sequence" && Object.hasOwn(event, "subject_rule_id"))
+      return invalid("log_policy_divergence", "The event carries an unexpected subject rule.");
+    if (["session_sequence_approved", "subject_sequence_approved"].includes(event.reason)) {
       const approval = event.approval;
       const key = approvalKey(publicKeys?.approver_keys, approval?.role, approval?.key_id);
       if (!approval || !key) return invalid("replay_insufficient", "The approval statement or approver key is missing.");
       if (!matchesApprovedEvent(approval, event) || !await verifyStatement(approval, key)
-        || !approval.rules.every(id => artifact.session_rules?.some(rule =>
-          rule.id === id && rule.approvable === true && rule.outcome === "step_up" && rule.then.includes(event.action.capability))))
+        || !approvalRulesCover(event, artifact))
         return invalid("log_policy_divergence", "The recorded approval does not match this action or policy.");
       path.push(authorityPath(event));
       continue;
@@ -179,10 +185,18 @@ function withoutHashAndSignature(event) {
   return unsigned;
 }
 
-function replayInputs(action, result, sessionTrigger) {
+function replayInputs(action, result, sessionTrigger, subjectTrigger) {
   return { crossing_egress_tier: action?.crossing_egress_tier ?? null, payload_egress_tier: action?.payload_egress_tier ?? null,
     detector_firings: result?.detector_id ? [result.detector_id] : [],
-    ...(result.reason === "session_sequence" && sessionTrigger ? { session_trigger: sessionTrigger } : {}) };
+    ...(result.reason === "session_sequence" && sessionTrigger ? { session_trigger: sessionTrigger } : {}),
+    ...(result.reason === "subject_sequence" && subjectTrigger ? {
+      subject_trigger: {
+        subject_event_id: subjectTrigger.subject_event_id,
+        capability: subjectTrigger.capability,
+        timestamp: subjectTrigger.timestamp,
+        same_session: subjectTrigger.same_session
+      }
+    } : {}) };
 }
 
 function eventTypeFor(action) {

@@ -88,7 +88,9 @@ async function session(identity = agentId) {
 
 async function subjectKey(name, payload, context) {
   const action = { type: "invoke", capability: name, payload };
-  const tags = await subjectKeys(namedSubjects(artifact, action), action, null, secret, context.session_id, context.agent_id);
+  const scope = namedSubjects(artifact, action);
+  if (!scope.length) return;
+  const tags = await subjectKeys(scope, action, null, secret, context.session_id, context.agent_id);
   if (tags.subjects) {
     for (const { key } of tags.subjects) markers.add(key);
     markers.add(tags.sessionTag);

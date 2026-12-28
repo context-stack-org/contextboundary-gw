@@ -459,8 +459,16 @@ const cases = new Map([
   }]
 ]);
 
-async function demo(compiled) {
-  await launch(compiled);
+async function demo() {
+  async function forSubject(id) {
+    const folder = resolve(scratch, id);
+    await mkdir(folder);
+    return compiledWorker(folder, source, false, false, fixture, wrapper, policy => {
+      policy.subjects = policy.subjects.filter(subject => subject.id === id);
+      policy.subject_rules = policy.subject_rules.filter(rule => rule.subject === id);
+    });
+  }
+  await launch(await forSubject("user-account"));
   const { result, second, payload } = await pair();
   held(result);
   console.log("IT support: " + result.explanation.text);
@@ -470,13 +478,15 @@ async function demo(compiled) {
   allowed(await send(second, mfa, payload));
   held(await send(second, mfa, payload));
   console.log("IT support: the approved call was sent once. The next attempt was held.");
+  await close();
+  await launch(await forSubject("supplier"));
   const finance = { supplier: "supplier-" + randomUUID() };
-  const first = await session();
+  const first = await session(), payer = await session(otherId);
   allowed(await send(first, bank, finance));
-  const stopped = await send(second, pay, finance);
+  const stopped = await send(payer, pay, finance);
   held(stopped);
   console.log("Finance: " + stopped.explanation.text);
-  allowed(await send(second, pay, { supplier: "supplier-" + randomUUID() }));
+  allowed(await send(payer, pay, { supplier: "supplier-" + randomUUID() }));
   console.log("Finance: payment to a different supplier was allowed.");
 }
 
@@ -519,7 +529,7 @@ async function timing(compiled) {
 const selected = process.argv.slice(2).map(Number);
 try {
   const compiled = await compiledWorker(scratch, source, false, false, fixture, wrapper);
-  if (process.argv.includes("--demo")) await demo(compiled);
+  if (process.argv.includes("--demo")) await demo();
   else if (process.argv.includes("--timing")) await timing(compiled);
   else for (const [number, test] of cases) {
     if (selected.length && !selected.includes(number)) continue;

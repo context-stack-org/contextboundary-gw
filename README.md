@@ -177,7 +177,7 @@ The task JSON needs `task_ref`, `allowed_tools`, `action_limit` and an ISO 8601 
 
 An export describes the session up to the recorded point. If an authorisation has no matching outcome, the verifier reports “authorised, outcome unknown.” It may have run. Check the target system before trying again. An outcome records the gateway's decision on an upstream response. Verify the result in the target system when you need proof of the work itself.
 
-The gateway does not automatically delete records in this stage. A persistent local gateway retains its records until its storage is removed. The support demo uses temporary storage and removes it at teardown. If the owner and agent share one Windows user, that account can read both sets of credentials. An agent that can reach a tool directly can act outside the gateway. An operator with the gateway signing key could rewrite history. The verifier detects changes relative to the signed export and trusted public keys.
+Session exports and legacy deferrals have no automatic expiry in this stage. A persistent local gateway retains its records until its storage is removed. The support demo uses temporary storage and removes it at teardown. If the owner and agent share one Windows user, that account can read both sets of credentials. An agent that can reach a tool directly can act outside the gateway. An operator with the gateway signing key could rewrite history. The verifier detects changes relative to the signed export and trusted public keys.
 
 ## Approve one later call
 
@@ -190,3 +190,11 @@ When the connector reports a request number, use `node connector/approver.mjs re
 The offline verifier needs the approvers' trusted public keys as `approver_keys`, keyed by role, alongside `gateway_keys` and `agent_keys`. An approved call with an unknown outcome may have run. Check the target system before sending again.
 
 One Windows user can hold every key, so the separation on one laptop is limited. Records show which key signed a decision and the role assigned to that key. The session opener can also hold the approver role. A short, guessable argument can be inferred from its action hash, so exports are not anonymous. Legacy deferrals still store their arguments, including after resumption. Changes to exported evidence can be detected.
+
+## Subject rules across sessions
+
+Run `npm run demo:subject-rules` to try the P-SUBJECT policy with fake IT support and finance tools. The policy names the subject path in signed arguments and the capability pairs to check. The rule can hold a call after an earlier permitted call on that subject, across sessions or agents, within its configured window.
+
+Configure `BOUNDARY_SUBJECT_KEY` as a dedicated, high-entropy secret for subject identifiers. Use a different key from the gateway signing key, approvals and owner bootstrap keys. If the secret or subject storage is unavailable, calls that need subject rules fail closed. Changing the key loses the link to prior subject history. Each subject has its own storage object and expiry alarm. A capability can occur in rules for one subject. Records store keyed identifiers and decision metadata, and older entries expire. A permitted call whose subject entry cannot be completed remains counted and is stopped before sending.
+
+Subject rules compare identifiers only where the policy declares a pair. Use the same identifier across tools that act on the same resource. The checks cover one gateway deployment and its configured time windows. They do not detect account takeover or general cumulative risk.

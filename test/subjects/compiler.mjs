@@ -40,7 +40,7 @@ for (const mutate of [
   mutate(candidate);
   assert.throws(() => validateSubjectRules(candidate));
 }
-console.log("PASS declaration validation and default outcome");
+console.log("S-SUB-21 PASS declaration validation and default outcome");
 
 for (const path of [["payload"], ["payload", "user"], ["payload", "user", "id"]]) {
   const deferral = makePolicy();
@@ -56,4 +56,10 @@ disjoint.remediation = {
   defer_rules: [{ capability: "second", resume_path: ["payload", "work_complete"] }]
 };
 assert.doesNotThrow(() => validateSubjectRules(disjoint));
-console.log("PASS overlapping resume and remediation paths rejected in both directions");
+console.log("S-SUB-28 PASS overlapping resume and remediation paths rejected in both directions");
+
+const ambiguous = makePolicy();
+ambiguous.subjects.push({ id: "supplier", label: "supplier", from: { first: ["payload", "supplier"] } });
+ambiguous.subject_rules.push({ id: "supplier-pair", subject: "supplier", first: ["first"], then: ["first"], within_hours: 24 });
+assert.throws(() => validateSubjectRules(ambiguous), /more than one subject/);
+console.log("PASS one subject per capability used in a rule");

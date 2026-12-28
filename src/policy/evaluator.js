@@ -2,10 +2,6 @@ import { loadPolicy } from "@open-policy-agent/opa-wasm";
 import policyWasm from "./generated/policy.wasm";
 import policyData from "./generated/data.json";
 
-// Subject policies must remain disabled until the subject and session
-// decisions are coordinated in every invocation path.
-if (Object.hasOwn(policyData, "subject_rules")) throw new Error("Subject rules are not supported by this runtime");
-
 const CLOSED_CEILING = -1; // Below every effective protection, including zero.
 let policyPromise;
 const detectorPatterns = policyData.egress_detectors.map((detector) => ({

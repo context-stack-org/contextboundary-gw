@@ -1,0 +1,66 @@
+import { DurableObject } from "cloudflare:workers";
+import { SubjectLedger } from "./subject-ledger.js";
+import { namedSubjects, subjectKeys } from "./subject-values.js";
+import policyData from "../policy/generated/data.json";
+
+export class IntentSubject extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.ledger = new SubjectLedger(ctx.storage);
+  }
+
+  async alarm() {
+    await this.ledger.expire();
+  }
+
+  async decide({ sessionId, parameters, resume, subject, sessionTag, identityTag, capability }) {
+    const session = this.env.INTENT_SESSIONS.getByName(sessionId);
+    const decide = context => resume ? session.resume(context) : session.decide(context);
+    let started = false;
+    try {
+      const outcome = await this.ledger.decide({ windowMs: subject.windowMs, capability, sessionTag, identityTag },
+        async reservation => {
+          started = true;
+          const response = await decide({ ...parameters, subject: {
+            ...reservation, id: subject.id, label: subject.label, sessionTag, identityTag
+          } });
+          return { decision: response.result?.decision, approval: response.result?.approval, response };
+        });
+      return outcome.subjectWriteFailed ? outcome : outcome.response;
+    } catch {
+      if (started) return { subjectWriteFailed: true };
+      return decide({ ...parameters, subject: { reason: "subject_record_unavailable", label: subject.label } });
+    }
+  }
+}
+
+export async function coordinateSubject(env, sessionId, parameters, action, originalAction = null) {
+  const session = env.INTENT_SESSIONS.getByName(sessionId);
+  const resume = Object.hasOwn(parameters, "resumeToken");
+  const decide = context => resume ? session.resume(context) : session.decide(context);
+  const originalSubjects = originalAction ? namedSubjects(policyData, originalAction) : [];
+  const subjects = originalSubjects.length ? originalSubjects : namedSubjects(policyData, action);
+  if (!subjects.length) return decide(parameters);
+  if (originalAction && action.capability !== originalAction.capability)
+    return decide({ ...parameters, subject: { reason: "subject_unreadable", label: subjects[0].label } });
+  let keys;
+  try {
+    keys = await subjectKeys(subjects, action, originalAction, env.BOUNDARY_SUBJECT_KEY, sessionId, parameters.identityId);
+  } catch {
+    keys = { reason: "subject_record_unavailable", label: subjects[0].label };
+  }
+  if (keys.reason) return decide({ ...parameters, subject: keys });
+  const [{ key, ...subject }] = keys.subjects;
+  if (!env.INTENT_SUBJECTS) return decide({ ...parameters, subject: {
+    reason: "subject_record_unavailable", label: subject.label
+  } });
+  try {
+    return await env.INTENT_SUBJECTS.getByName(key).decide({
+      sessionId, parameters, resume, subject, sessionTag: keys.sessionTag,
+      identityTag: keys.identityTag, capability: action.capability
+    });
+  } catch {
+    // The remote decision may already have been recorded. Do not try again.
+    return { subjectWriteFailed: true };
+  }
+}

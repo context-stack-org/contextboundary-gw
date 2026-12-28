@@ -14,9 +14,17 @@ dataset = "contextboundary_gw_audit"
 name = "INTENT_SESSIONS"
 class_name = "IntentSession"
 
+[[durable_objects.bindings]]
+name = "INTENT_SUBJECTS"
+class_name = "IntentSubject"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["IntentSession"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["IntentSubject"]
 
 [env.staging]
 name = "contextboundary-gw-staging"
@@ -28,6 +36,10 @@ UPSTREAM_MCP_URL = "https://mcp.context-stack.org/mcp"
 [[env.staging.durable_objects.bindings]]
 name = "INTENT_SESSIONS"
 class_name = "IntentSession"
+
+[[env.staging.durable_objects.bindings]]
+name = "INTENT_SUBJECTS"
+class_name = "IntentSubject"
 
 [[env.staging.analytics_engine_datasets]]
 binding = "AUDIT"

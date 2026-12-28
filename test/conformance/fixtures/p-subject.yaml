@@ -38,6 +38,7 @@ capabilities:
   - { id: change-supplier-bank-details, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
   - { id: release-supplier-payment, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
   - { id: disable-account-alerts, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
+  - { id: view-status, source: 'mcp:self', required_tier: T3, discover_min_tier: T1, egress_tier: II, requires_approval: false }
 endpoints:
   - { id: primary, continuity_class: domestic, zone: II, fallbacks: [] }
 audit: { emit: [], sink: analytics-engine }

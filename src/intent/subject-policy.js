@@ -37,6 +37,7 @@ export function validateSubjectRules(policy) {
   }
 
   const ruleIds = new Set((policy.session_rules ?? []).map(({ id }) => id));
+  const subjectForCapability = new Map();
   for (const rule of policy.subject_rules) {
     if (!nonEmptyString(rule?.id) || ruleIds.has(rule.id))
       throw new Error("Subject rule IDs must be unique across session and subject rules");
@@ -46,6 +47,12 @@ export function validateSubjectRules(policy) {
     for (const side of [rule.first, rule.then]) {
       if (!Array.isArray(side) || !side.length || side.some(id => !capabilities.has(id) || !Object.hasOwn(subject.from, id)))
         throw new Error("A subject rule requires non-empty capability lists with declared subject paths");
+      for (const capability of side) {
+        const existing = subjectForCapability.get(capability);
+        if (existing !== undefined && existing !== subject.id)
+          throw new Error("A capability cannot belong to more than one subject used by a rule");
+        subjectForCapability.set(capability, subject.id);
+      }
     }
     if (!Number.isInteger(rule.within_hours) || rule.within_hours < 1 || rule.within_hours > 720)
       throw new Error("A subject rule window must be an integer from 1 to 720 hours");

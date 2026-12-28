@@ -1,5 +1,4 @@
 const recordPrefix = "subject:";
-const prefixFor = key => recordPrefix + key + ":";
 
 export function subjectMatches(rule, previous, current) {
   return rule.first.includes(previous) && rule.then.includes(current)
@@ -18,12 +17,10 @@ export function findSubjectTrigger(rule, history, capability, decidedAt) {
   return earliest;
 }
 
-// One ledger per gateway. Entries and in-flight work are partitioned by keyed
-// subject identifier. Acquiring all keys together also covers actions with
-// more than one declared subject without taking locks in an inconsistent order.
+// Each ledger belongs to one Durable Object named by a keyed subject identifier.
 export class SubjectLedger {
-  #inFlight = new Map();
-  #rejectedWrites = new Map();
+  #inFlight = Promise.resolve();
+  #rejected = new Set();
 
   constructor(storage, now = Date.now) {
     this.storage = storage;
@@ -31,68 +28,54 @@ export class SubjectLedger {
   }
 
   async decide(input, commitSessionDecision) {
-    const subjects = [...new Map(input.subjects.map(entry => [entry.key, entry])).values()];
-    if (!subjects.length) throw new Error("A subject decision requires at least one subject");
-    const keys = subjects.map(({ key }) => key);
-    const earlier = keys.map(key => this.#inFlight.get(key));
+    const earlier = this.#inFlight;
     const current = Promise.withResolvers();
-    for (const key of keys) this.#inFlight.set(key, current.promise);
+    this.#inFlight = current.promise;
 
     try {
-      await Promise.all(earlier);
+      await earlier;
       const eventId = crypto.randomUUID();
+      const key = recordPrefix + eventId;
       const startedAt = this.now();
-      const rowKeys = keys.map(key => prefixFor(key) + eventId);
-      const rejected = keys.flatMap(key => this.#rejectedWrites.get(key) ?? []);
-      const prepared = await this.storage.transaction(async txn => {
+      const rejected = [...this.#rejected];
+      const { row, history } = await this.storage.transaction(async txn => {
         if (rejected.length) await txn.delete(rejected);
-        const rows = await Promise.all(keys.map(key => txn.list({ prefix: prefixFor(key) })));
-        const history = rows.map(entries => [...entries.values()]);
-        const decidedAt = history.reduce((latest, entries) =>
-          entries.reduce((time, entry) => Math.max(time, entry.decidedAt), latest), startedAt);
-        const order = 1 + history.reduce((latest, entries) =>
-          entries.reduce((value, entry) => Math.max(value, entry.order), latest), 0);
-        const entries = subjects.map(({ windowMs }, index) => [rowKeys[index], {
-          eventId, capability: input.capability, decidedAt, order, expiresAt: decidedAt + windowMs + 1,
+        const history = [...(await txn.list({ prefix: recordPrefix })).values()];
+        const decidedAt = history.reduce((latest, entry) => Math.max(latest, entry.decidedAt), startedAt);
+        const order = 1 + history.reduce((latest, entry) => Math.max(latest, entry.order), 0);
+        const row = {
+          eventId, capability: input.capability, decidedAt, order,
+          expiresAt: decidedAt + input.windowMs + 1,
           sessionTag: input.sessionTag, identityTag: input.identityTag, pending: true
-        }]);
-        await txn.put(Object.fromEntries(entries));
-        const expiry = Math.min(...entries.map(([, row]) => row.expiresAt));
+        };
+        await txn.put(key, row);
         const alarm = await txn.getAlarm();
-        if (alarm === null || expiry < alarm) await txn.setAlarm(expiry);
-        return { decidedAt, history, entries };
+        if (alarm === null || row.expiresAt < alarm) await txn.setAlarm(row.expiresAt);
+        return { row, history };
       });
-      for (const key of keys) this.#rejectedWrites.delete(key);
+      for (const removed of rejected) this.#rejected.delete(removed);
 
-      // An interrupted session response leaves the durable reservation in
-      // place. The next decision must count it, even without a receipt.
-      const result = await commitSessionDecision({
-        eventId, decidedAt: prepared.decidedAt,
-        history: Object.fromEntries(keys.map((key, index) => [key, prepared.history[index]]))
-      });
-
-      const permitted = result.decision === "allow" || result.decision === "modify";
+      // Loss of the session response leaves a durable, conservatively counted entry.
+      const result = await commitSessionDecision({ eventId, decidedAt: row.decidedAt, history });
       try {
-        await this.storage.transaction(async txn => {
-          if (permitted) {
-            const completed = prepared.entries.map(([key, row]) => [key, { ...row, pending: false }]);
-            await txn.put(Object.fromEntries(completed));
-          } else {
-            await txn.delete(rowKeys);
-          }
-        });
-      } catch (error) {
-        // Retry cleanup before another decision on these subjects. A process
-        // loss before cleanup leaves the result uncertain to its replacement.
-        for (let i = 0; i < keys.length; i++) this.#rejectedWrites.set(keys[i], [rowKeys[i]]);
-        throw error;
+        if (result.decision === "allow" || result.decision === "modify") {
+          await this.storage.transaction(async txn => {
+            if (!await txn.get(key)) throw new Error("Subject reservation expired before completion");
+            await txn.put(key, { ...row, pending: false });
+          });
+        } else {
+          this.#rejected.add(key);
+          await this.storage.delete(key);
+          this.#rejected.delete(key);
+        }
+      } catch {
+        // A permitted call still counts if completion fails. Only known
+        // rejections can be removed by a later decision. Do not dispatch.
+        return { subjectWriteFailed: true, approvalSpent: Boolean(result.approval) };
       }
 
       return result;
     } finally {
-      for (const key of keys) {
-        if (this.#inFlight.get(key) === current.promise) this.#inFlight.delete(key);
-      }
       current.resolve();
     }
   }

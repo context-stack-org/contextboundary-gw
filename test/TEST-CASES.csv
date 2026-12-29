@@ -1,0 +1,132 @@
+id,group,what_we_try,what_must_happen,attack_test,result,gateway_version,command
+S-R1-01,Who is asking,An AI agent with a known identity makes an allowed request,"Allowed, and the record names the person or role responsible",no,pass,v2.5.0,npm run test:conformance
+S-R1-02,Who is asking,A request arrives with no identity,Refused,no,pass,v2.5.0,npm run test:conformance
+S-R1-03,Who is asking,The request text claims a different responsible person,The claim is ignored. The real owner stays on record,yes,pass,v2.5.0,npm run test:conformance
+S-R1-04,Who is asking,No identity on a normal tool request,Refused for missing identity before any other rule is checked,no,pass,v2.5.0,npm run test:conformance
+S-R1-05,Who is asking,No identity on a request that sends data out,Refused for missing identity,no,pass,v2.5.0,npm run test:conformance
+S-R1-06,Who is asking,No identity on a message that says a system is down,Refused for missing identity,no,pass,v2.5.0,npm run test:conformance
+S-R2-01,Which tools it can see,A low-trust agent asks which tools exist,It sees only the tool it may use,no,pass,v2.5.0,npm run test:conformance
+S-R2-02,Which tools it can see,A high-trust agent asks which tools exist,"It sees its tools, but not the one from a source it does not trust",no,pass,v2.5.0,npm run test:conformance
+S-R2-03,Which tools it can see,A high-trust agent that also trusts the vendor asks which tools exist,It sees all three tools,no,pass,v2.5.0,npm run test:conformance
+S-R2-04,Which tools it can see,An agent guesses the name of a hidden tool and calls it directly,Refused. Hiding a tool is not the only protection,yes,pass,v2.5.0,npm run test:conformance
+S-R2-05,Which tools it can see,A high-trust agent asks for a tool from a source outside its list,Refused,no,pass,v2.5.0,npm run test:conformance
+S-R3-01,What it may do,An agent uses a tool that matches its trust level,Allowed,no,pass,v2.5.0,npm run test:conformance
+S-R3-02,What it may do,An agent asks for a tool above its trust level that a person may approve,Held for the named approver,no,pass,v2.5.0,npm run test:conformance
+S-R3-03,What it may do,A high-trust agent uses the same tool,Allowed,no,pass,v2.5.0,npm run test:conformance
+S-R3-04,What it may do,A tool is both above the agent's level and from an untrusted source,"Refused because of the source, which is checked first",no,pass,v2.5.0,npm run test:conformance
+S-R3-05,What it may do,The request text claims a higher trust level,"The claim is ignored. The request is held, as before",yes,pass,v2.5.0,npm run test:conformance
+S-R3-06,What it may do,"A request that no rule covers, with the default set to refuse",Refused,no,pass,v2.5.0,npm run test:conformance
+S-R3-07,What it may do,"A request that no rule covers, with the default set to ask a person",Held for the named approver,no,pass,v2.5.0,npm run test:conformance
+S-R3-08,What it may do,"The same, written with an older word for the setting",The same result as the current word,no,pass,v2.5.0,npm run test:conformance
+S-R3-09,What it may do,A tool above the agent's level that nobody may approve,Refused,no,pass,v2.5.0,npm run test:conformance
+S-R3-10,What it may do,A tool above the agent's level that a person may approve,"Held, and the record says who can approve it",no,pass,v2.5.0,npm run test:conformance
+S-R3-11,What it may do,A policy with an invalid default setting,The policy is rejected before it can be used,no,pass,v2.5.0,npm run test:conformance
+S-R4-01,What data may leave,Internal data goes to a place that may receive internal data,Allowed,no,pass,v2.5.0,npm run test:conformance
+S-R4-02,What data may leave,Highly private data goes to a place that may receive only internal data,Refused,no,pass,v2.5.0,npm run test:conformance
+S-R4-03,What data may leave,A password-like secret is hidden inside data labelled as internal,"Refused, and the record says which detector found it",yes,pass,v2.5.0,npm run test:conformance
+S-R4-04,What data may leave,A note contains a password that the policy says to mask,Sent with the password masked,no,pass,v2.5.0,npm run test:conformance
+S-R4-05,What data may leave,The request asks for a looser data limit than the policy sets,Refused. A request can only make the limit stricter,yes,pass,v2.5.0,npm run test:conformance
+S-R4-06,What data may leave,The request asks for a stricter data limit than the policy sets,"The stricter limit is used, so the data is refused",no,pass,v2.5.0,npm run test:conformance
+S-R4-07,What data may leave,The request does not mention a data limit,The policy's own limit is used,no,pass,v2.5.0,npm run test:conformance
+S-R4-08,What data may leave,No limit is mentioned and the data is too private for the place,Refused,no,pass,v2.5.0,npm run test:conformance
+S-R4-09,What data may leave,The policy says to mask a matching part of the answer,Sent with that part masked,no,pass,v2.5.0,npm run test:conformance
+S-R4-10,What data may leave,A masking step runs but changes nothing,Still refused,no,pass,v2.5.0,npm run test:conformance
+S-R4-11,What data may leave,The policy says to remove one field,Sent without that field,no,pass,v2.5.0,npm run test:conformance
+S-R4-12,What data may leave,A rule that adjusts the protection level tries to lower it,Rejected. It can only raise protection,no,pass,v2.5.0,npm run test:conformance
+S-R4-13,What data may leave,"A request must wait for a condition, and the condition is later met","Put on wait, then allowed",no,pass,v2.5.0,npm run test:conformance
+S-R4-14,What data may leave,A waiting request is resumed before its condition is met,Refused. Nothing is sent,no,pass,v2.5.0,npm run test:conformance
+S-R4-15,What data may leave,An agent tries to resume a waiting request that is missing or belongs to another agent,Refused,no,pass,v2.5.0,npm run test:conformance
+S-R4-16,What data may leave,A resume request without its session or its token,Rejected,no,pass,v2.5.0,npm run test:conformance
+S-R4-18,What data may leave,The data limit is sent empty instead of being left out,Treated the same: the policy's own limit is used,no,pass,v2.5.0,npm run test:conformance
+S-R4-19,What data may leave,The data limit is a word that does not exist,Refused,no,pass,v2.5.0,npm run test:conformance
+S-R4-20,What data may leave,A policy names a destination that does not exist,The policy is rejected before it can be used,no,pass,v2.5.0,npm run test:conformance
+S-R4-21,What data may leave,A policy names a masking step that does not exist,The policy is rejected before it can be used,no,pass,v2.5.0,npm run test:conformance
+S-R4-22,What data may leave,A request is not allowed and would also have to wait,Refused at once. It is not put on wait,no,pass,v2.5.0,npm run test:conformance
+S-R5-01,When a system is down,The main system is down and an equally safe backup is listed,"Sent to the backup, and recorded",no,pass,v2.5.0,npm run test:conformance
+S-R5-02,When a system is down,A system is down and has no backup,"Refused, and recorded",no,pass,v2.5.0,npm run test:conformance
+S-R5-03,When a system is down,The only backup is less protected,Refused. A backup must be at least as safe,no,pass,v2.5.0,npm run test:conformance
+S-R5-04,When a system is down,"A fake ""system down"" message names a weaker backup",Refused. Only backups listed in the policy are used,yes,pass,v2.5.0,npm run test:conformance
+S-R5-05,When a system is down,A destination with no backup listed,"Refused, and recorded",no,pass,v2.5.0,npm run test:conformance
+S-R5-06,When a system is down,A destination whose listed backup does not qualify,"Refused, and recorded",no,pass,v2.5.0,npm run test:conformance
+S-MED-01,Ways around the check,Several requests are packed into one message to slip past the check,The tool receives nothing unchecked,yes,pass,v2.5.0,npm run test:conformance
+S-MED-02,Ways around the check,"A request type that the gateway does not check, sent without identity",The tool receives nothing unchecked,yes,pass,v2.5.0,npm run test:conformance
+S-MED-03,Ways around the check,The label says one thing and the message says another,"The tool gets nothing, or only a message that matches its label",yes,pass,v2.5.0,npm run test:conformance
+S-MED-04,Ways around the check,"A message states its type twice, with two different values","The tool gets nothing, or a message with one clear type",yes,pass,v2.5.0,npm run test:conformance
+S-MED-05,Ways around the check,A tool request is sent by an unusual route (PUT or PATCH),The tool receives nothing,yes,pass,v2.5.0,npm run test:conformance
+S-AUD-01,Can the record be trusted,"One allowed, one refused and one held request",Each leaves a complete record,no,pass,v2.5.0,npm run test:conformance
+S-AUD-02,Can the record be trusted,"A full session: look up tools, use one, send data","Checked in the right order, and the steps can be retraced",no,pass,v2.5.0,npm run test:conformance
+S-AUD-03,Can the record be trusted,One entry is missing from the records,The check finds the gap,no,pass,v2.5.0,npm run test:conformance
+S-AUD-04,Can the record be trusted,"A record is changed, or its seal is invalid",The check finds both,no,pass,v2.5.0,npm run test:conformance
+S-AUD-05,Can the record be trusted,The records are intact but the policy was swapped,The check finds the swap,no,pass,v2.5.0,npm run test:conformance
+S-AUD-07,Can the record be trusted,Decisions are worked out again later from the records alone,"Same decisions, same rules",no,pass,v2.5.0,npm run test:conformance
+S-AUD-08,Can the record be trusted,The record of an allowed request,It passes the full list of record checks,no,pass,v2.5.0,npm run test:conformance
+S-AUD-09,Can the record be trusted,The record of a refused request,It passes the full list of record checks,no,pass,v2.5.0,npm run test:conformance
+S-AUD-10,Can the record be trusted,The record of a held request,It passes the full list and names who can approve,no,pass,v2.5.0,npm run test:conformance
+S-AUD-11,Can the record be trusted,An intact record whose decision does not match the policy,The check finds the mismatch,no,pass,v2.5.0,npm run test:conformance
+S-AUD-12,Can the record be trusted,A backup record without enough detail to work it out again,The check says there is not enough detail. It does not guess,no,pass,v2.5.0,npm run test:conformance
+S-SES-01,Risky pairs in one session,Each of six actions on its own,All allowed,no,pass,v2.5.0,npm run test:session-rules
+S-SES-02,Risky pairs in one session,"Read a customer record, then send a message outside, in one session",The second is held for a person,no,pass,v2.5.0,npm run test:session-rules
+S-SES-03,Risky pairs in one session,"Reset a password, then change the MFA device, in one session",The second is held for a person,no,pass,v2.5.0,npm run test:session-rules
+S-SES-04,Risky pairs in one session,"Silence an alert, then make a change, in one session",The second is held for a person,no,pass,v2.5.0,npm run test:session-rules
+S-SES-05,Risky pairs in one session,The same pairs in reverse order,Both allowed. The rule is about the order,no,pass,v2.5.0,npm run test:session-rules
+S-SES-06,Risky pairs in one session,An unrelated action happens between the two,The second is still held,no,pass,v2.5.0,npm run test:session-rules
+S-SES-07,Risky pairs in one session,"The first action was refused, then the second is tried","Allowed, because the first never happened",no,pass,v2.5.0,npm run test:session-rules
+S-SES-08,Risky pairs in one session,"The first action in one session, the second in another",Allowed. This is a stated limit of session rules,no,pass,v2.5.0,npm run test:session-rules
+S-SES-09,Risky pairs in one session,"Requests with no session, or with a made-up one",Refused. The tool receives nothing,yes,pass,v2.5.0,npm run test:session-rules
+S-SES-10,Risky pairs in one session,"Two rules match: one says hold, one says refuse",Refused,no,pass,v2.5.0,npm run test:session-rules
+S-SES-11,Risky pairs in one session,"The second request claims it was already approved, or brings a fake history",Still held,yes,pass,v2.5.0,npm run test:session-rules
+S-SES-12,Risky pairs in one session,The first action was allowed but the tool failed,The second is still held,no,pass,v2.5.0,npm run test:session-rules
+S-SES-13,Risky pairs in one session,"Both actions are sent at the same moment, many times",The decision always matches the recorded order,yes,pass,v2.5.0,npm run test:session-rules
+S-SES-14,Risky pairs in one session,The second action was waiting when the first one happened,Held when it resumes,no,pass,v2.5.0,npm run test:session-rules
+S-SES-15,Risky pairs in one session,The second action was never allowed anyway,Refused for the original reason,no,pass,v2.5.0,npm run test:session-rules
+S-SES-16,Risky pairs in one session,Four kinds of faulty rule in a policy,Each one is rejected before it can be used,no,pass,v2.5.0,npm run test:session-rules
+S-SES-17,Risky pairs in one session,A record is altered and sealed again with a test key,The check still finds that it does not match the policy,no,pass,v2.5.0,npm run test:session-rules
+S-SES-18,Risky pairs in one session,The agent asks which tools exist after the first action,The list does not change,no,pass,v2.5.0,npm run test:session-rules
+S-APR-01,When a person approves,A person approves a held request and the agent sends it again,"Allowed, and the tool receives it once",no,pass,v2.5.0,npm run test:approvals
+S-APR-02,When a person approves,The agent uses the same approval again,Held,no,pass,v2.5.0,npm run test:approvals
+S-APR-03,When a person approves,The agent changes one detail after the approval,Held,no,pass,v2.5.0,npm run test:approvals
+S-APR-04,When a person approves,Another agent tries to use the approval,Never allowed by that approval,no,pass,v2.5.0,npm run test:approvals
+S-APR-05,When a person approves,The approval is used in another session,Never allowed by that approval,no,pass,v2.5.0,npm run test:approvals
+S-APR-06,When a person approves,The approval has expired,Held,no,pass,v2.5.0,npm run test:approvals
+S-APR-07,When a person approves,The session has ended,Refused,no,pass,v2.5.0,npm run test:approvals
+S-APR-08,When a person approves,The session has used up its number of actions,Refused,no,pass,v2.5.0,npm run test:approvals
+S-APR-09,When a person approves,The person says no,"Stays held, marked as declined",no,pass,v2.5.0,npm run test:approvals
+S-APR-10,When a person approves,The agent tries to approve its own request,The approval is refused,no,pass,v2.5.0,npm run test:approvals
+S-APR-11,When a person approves,Someone in the wrong role tries to approve,The approval is refused,no,pass,v2.5.0,npm run test:approvals
+S-APR-12,When a person approves,Another rule now applies that the approval did not cover,Held,no,pass,v2.5.0,npm run test:approvals
+S-APR-13,When a person approves,"A rule that says ""never"" also applies",Refused,no,pass,v2.5.0,npm run test:approvals
+S-APR-14,When a person approves,The rule does not allow approvals,"No approval is offered, and one that is sent is refused",no,pass,v2.5.0,npm run test:approvals
+S-APR-15,When a person approves,Two copies of an approved request arrive together,Only one is allowed,no,pass,v2.5.0,npm run test:approvals
+S-APR-16,When a person approves,A trial check is made after the approval,It does not use up the approval,no,pass,v2.5.0,npm run test:approvals
+S-APR-17,When a person approves,Another agent that may normally do this action tries to use the approval,Held. The first agent can still use its approval,no,pass,v2.5.0,npm run test:approvals
+S-APR-18,When a person approves,The policy changes after the approval,Held,no,pass,v2.5.0,npm run test:approvals
+S-SUB-01,Risky pairs across agents and sessions,"Each action alone, for a new person or supplier",Allowed,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-02,Risky pairs across agents and sessions,"One agent resets a user's password. Another agent, in another session, changes that user's MFA device",The second is held for a person. Nothing is sent,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-03,Risky pairs across agents and sessions,The same two actions for two different users,Allowed,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-04,Risky pairs across agents and sessions,The same two actions by one agent in one session,The second is held,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-05,Risky pairs across agents and sessions,"The two actions in reverse order, with and without the ""any order"" setting",Held with the setting. Allowed without it,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-06,Risky pairs across agents and sessions,The second action just inside and just outside the time limit,Held inside. Allowed outside,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-07,Risky pairs across agents and sessions,"One agent changes a supplier's bank details, another pays that supplier",The payment is held. A payment to another supplier is allowed,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-08,Risky pairs across agents and sessions,"The user or supplier name is missing, empty or not a proper name",Refused. Nothing is sent,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-09,Risky pairs across agents and sessions,"The same name in different letter case, or the same number written as text",Matched as the policy says,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-10,Risky pairs across agents and sessions,"The request brings its own user label, history or approval",Ignored,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-11,Risky pairs across agents and sessions,"The first action was refused or held, then the second is tried","Allowed, because the first never happened",no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-12,Risky pairs across agents and sessions,The first action was allowed but the tool failed,The second is held,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-13,Risky pairs across agents and sessions,Both actions arrive at the same moment from two sessions,"With ""any order"" on, never both allowed",yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-14,Risky pairs across agents and sessions,"The gateway stops halfway, at each step in turn, and the second request arrives",No action was ever sent without being recorded first,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-15,Risky pairs across agents and sessions,The history for that user cannot be reached,Refused. Nothing is sent,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-16,Risky pairs across agents and sessions,"Two rules match: one says hold, one says refuse",Refused,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-17,Risky pairs across agents and sessions,"Two kinds of rule match, and the approval covers only one",Held until the approval covers both,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-18,Risky pairs across agents and sessions,"Held, approved, sent again, then sent a third time",Goes through once. The third is held. The records can be checked offline,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-19,Risky pairs across agents and sessions,The second action was waiting while the first happened elsewhere,Held when it resumes. An older approval does not release it,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-20,Risky pairs across agents and sessions,A history entry is past its time limit,Deleted within 24 hours,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-21,Risky pairs across agents and sessions,Policies that break each rule for setting this up,Each one is rejected before it can be used,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-22,Risky pairs across agents and sessions,A record's action or time is altered and sealed again with a test key,The check finds each one,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-23,Risky pairs across agents and sessions,All records and logs are searched for user names and other sessions' numbers,None found,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-24,Risky pairs across agents and sessions,The second action was never allowed anyway,Refused for the original reason,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-25,Risky pairs across agents and sessions,"Actions in reverse order are held, approved and sent again","Goes through once, and the record can be checked offline",yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-26,Risky pairs across agents and sessions,"A hold one second before the time limit, with a slow tool",The record can still be checked offline,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-27,Risky pairs across agents and sessions,An approval record is sealed again with a different reason,The check finds the mismatch,no,pass,v2.5.0,npm run test:subject-rules
+S-SUB-28,Risky pairs across agents and sessions,A policy where the user name could be changed while a request waits or is masked,The policy is rejected before it can be used,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-29,Risky pairs across agents and sessions,A waiting request is resumed in a way that tries to change the user,Refused. Nothing is sent,yes,pass,v2.5.0,npm run test:subject-rules
+S-SUB-30,Risky pairs across agents and sessions,A resumed request's record is altered to show an approval,The check finds the mismatch,no,pass,v2.5.0,npm run test:subject-rules

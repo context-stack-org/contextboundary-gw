@@ -29,7 +29,8 @@ jobs:
       - run: npm ci
       - run: npm run compile:policy
       - run: git diff --exit-code src/policy/generated/
-      - run: npm run test:conformance -- --report test/conformance/CONFORMANCE.md
+      - shell: bash
+        run: npm run test:conformance -- --report test/conformance/CONFORMANCE.md | tee "$RUNNER_TEMP/conformance.log"
       - run: cat test/conformance/CONFORMANCE.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -45,8 +46,12 @@ jobs:
       - run: npm run test:r8
       - run: npm run test:server-discover
       - run: npm run test:session-proof
-      - run: npm run test:approvals
+      - shell: bash
+        run: npm run test:approvals | tee "$RUNNER_TEMP/approvals.log"
       - run: npm run test:approval-guards
-      - run: npm run test:subject-rules
+      - shell: bash
+        run: npm run test:subject-rules | tee "$RUNNER_TEMP/subjects.log"
+      - name: Verify public test catalog
+        run: python3 test/verify-test-cases.py test/conformance/CONFORMANCE.md "$RUNNER_TEMP/conformance.log" "$RUNNER_TEMP/approvals.log" "$RUNNER_TEMP/subjects.log"
       - run: npm run test:subject-guards
       - run: npm audit --audit-level=high

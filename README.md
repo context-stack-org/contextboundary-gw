@@ -44,6 +44,8 @@ sequenceDiagram
 
 ## Quickstart
 
+[See all 131 gateway test scenarios (CSV)](test/TEST-CASES.csv).
+
 Use Node.js 22.19.0 or later.
 
 The test suite runs locally. It does not require a deployed Worker or any network access after `git clone` and `npm ci`.

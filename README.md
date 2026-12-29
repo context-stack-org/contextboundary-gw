@@ -59,6 +59,8 @@ export TEST_AUDIT_SEAL_KEY='local-test-value'
 export TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY='local-owner-bootstrap-value'
 
 npm run test:conformance
+npm run test:approvals
+npm run test:subject-rules
 npm run test:interception
 npm run test:receipts
 npm run test:intent-envelope
@@ -77,6 +79,8 @@ $env:TEST_AUDIT_SEAL_KEY = 'local-test-value'
 $env:TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY = 'local-owner-bootstrap-value'
 
 npm run test:conformance
+npm run test:approvals
+npm run test:subject-rules
 npm run test:interception
 npm run test:receipts
 npm run test:intent-envelope

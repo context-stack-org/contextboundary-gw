@@ -2,7 +2,13 @@
 
 [![PR gate](https://github.com/context-stack-org/contextboundary-gw/actions/workflows/pr-gate.yml/badge.svg?branch=main)](https://github.com/context-stack-org/contextboundary-gw/actions/workflows/pr-gate.yml)
 
-`contextboundary-gw` is a self-hosted MCP gateway that applies deterministic, compiled policy to tool discovery, invocation, and outbound data flow. No model is in the runtime enforcement path.
+`contextboundary-gw` is an open-source gateway between AI agents and your tools. It checks each MCP tool call against fixed rules and answers: go ahead, ask a person, or no. No AI model makes the decision.
+
+**It can also connect steps across agents.** If one agent resets a user's password and another agent, in another session, later wants to change that user's sign-in phone, the second step waits until a person approves that exact request. This is called a [subject rule](#subject-rules-across-sessions).
+
+**Current version: v2.5.0** (28 Dec 2026). Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases/tag/v2.5.0) · [Docs](https://context-stack.org/docs/) · [All 131 tests](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
+
+Technical summary: compiled OPA policy for tool discovery, calls and outbound data, signed agent identity, signed approvals, session rules, subject rules, and hash-chained receipts.
 
 **AARM-aligned strict-determinism profile. All Core requirements (R1–R6) are implemented and CI-verified. Independent conformance review has not been undertaken.**
 

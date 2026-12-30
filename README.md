@@ -52,11 +52,12 @@ sequenceDiagram
 
 [See all 131 gateway test scenarios (CSV)](test/TEST-CASES.csv).
 
-Use Node.js 22.19.0 or later.
+You need Git, Node.js 22.19 or later, and [OPA](https://www.openpolicyagent.org/docs/#1-download-opa), a small policy tool. OPA must be on your PATH. The two values below are for local tests only. They are not real keys.
 
 The test suite runs locally. It does not require a deployed Worker or any network access after `git clone` and `npm ci`.
 
 ```bash
+opa version
 git clone https://github.com/context-stack-org/contextboundary-gw.git
 cd contextboundary-gw
 npm ci
@@ -77,6 +78,7 @@ npm run test:server-discover
 ```
 
 ```powershell
+opa version
 git clone https://github.com/context-stack-org/contextboundary-gw.git
 Set-Location contextboundary-gw
 npm ci

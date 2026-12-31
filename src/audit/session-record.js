@@ -130,6 +130,15 @@ export async function verifyExport(record, keys) {
         return failure("Approval outcome does not match its authorisation.");
       }
     } else if (event.approval) return failure("Unexpected approval on an ordinary decision.");
+    if (event.spent_approval) {
+      const id = event.spent_approval.request_id;
+      const statement = decisions.get(id);
+      if (uses.has(id) || event.reason !== "approval_spent_not_sent" || event.decision !== "deny" || !statement
+        || canonicalize(event.spent_approval) !== canonicalize(statement)
+        || !matchesApprovedEvent(statement, { ...event, decision: "allow" }))
+        return failure("Spent approval does not match its recorded decision.");
+      uses.add(id);
+    }
     if (body.kind === "authorisation") unknown.set(index, hash);
     if (body.kind === "outcome") {
       if (unknown.get(body.authorisation_index) !== body.authorisation_hash)

@@ -1,5 +1,38 @@
 import { subjectMatches } from "../intent/subject-ledger.js";
 
+const stepReasons = { always: "step_approval", new_target: "new_target", off_card_target: "off_card_target" };
+
+function scopedRules(artifact, capability) {
+  return [
+    ...(artifact.session_rules ?? []).filter(rule => rule.then.includes(capability)),
+    ...(artifact.subject_rules ?? []).filter(rule =>
+      rule.then.includes(capability) || rule.any_order === true && rule.first.includes(capability)),
+    ...(artifact.approval_rules ?? []).filter(rule => rule.capabilities.includes(capability))
+  ];
+}
+
+function sameOrder(left, right) {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
+export function verifyStepEvidence(event, artifact, envelope) {
+  const { matches, capability, card } = event.replay_inputs.step_evidence;
+  const resumed = event.action?.type === "deferred.resume";
+  if ((resumed && !event.resulting_action_hash) || (!resumed && (event.action?.type !== "invoke"
+    || event.action.capability !== capability)) || !Object.hasOwn(artifact.capabilities, capability)
+    || !Array.isArray(matches) || (card !== undefined && (!["on_card", "off_card"].includes(card)
+      || !envelope?.authorized?.targets?.commitment))) return false;
+  const rules = scopedRules(artifact, capability);
+  if (!sameOrder(matches, rules.filter(rule => matches.includes(rule.id)).map(rule => rule.id))) return false;
+  const first = rules.find(rule => rule.id === matches[0]);
+  if (Object.values(stepReasons).includes(event.reason))
+    return first?.id === event.approval_rule_id && stepReasons[first?.when] === event.reason
+      && (event.reason !== "off_card_target" || card === "off_card");
+  if (event.reason === "envelope_violation:target") return card === "off_card" && matches.length === 0;
+  if (event.decision === "allow" && !event.approval && rules.some(rule => rule.when === "always")) return false;
+  return true;
+}
+
 // Independent policy replay consumes classifications and policy evidence, never raw payload.
 export function replayDecision(event, artifact) {
   const action = event.action;
@@ -9,6 +42,10 @@ export function replayDecision(event, artifact) {
   const result = (decision, rule_id) => ({ decision, rule_id });
   if (event.rule_id === "E1") return null; // Cryptographic, not policy replay.
   if (["subject_unreadable", "subject_record_unavailable"].includes(event.reason)) return null;
+  if (event.reason === "envelope_violation:target")
+    return inputs?.step_evidence?.card === "off_card" ? result("deny", "R3") : null;
+  if (Object.values(stepReasons).includes(event.reason))
+    return inputs?.step_evidence ? result("step_up", "R3") : null;
   if (event.reason === "subject_sequence") {
     if (action?.type === "deferred.resume") return null;
     const trigger = inputs?.subject_trigger;
@@ -72,18 +109,25 @@ export function authorityPath(event) {
     rule_id: event.rule_id, reason: event.reason, egress_tier_seen: event.egress_tier_seen,
     detector_id: event.detector_id,
     ...(event.session_rule_id ? { session_rule_id: event.session_rule_id } : {}),
-    ...(event.subject_rule_id ? { subject_rule_id: event.subject_rule_id } : {})
+    ...(event.subject_rule_id ? { subject_rule_id: event.subject_rule_id } : {}),
+    ...(event.approval_rule_id ? { approval_rule_id: event.approval_rule_id } : {})
   };
 }
 
-export function approvalRulesCover(event, artifact) {
+export function approvalRulesCover(event, artifact, spent = false) {
   const capability = event.action?.capability;
   const { rules } = event.approval;
   const includesSession = rules.some(id => artifact.session_rules?.some(rule => rule.id === id));
-  if ((event.reason === "session_sequence_approved") !== includesSession) return false;
+  const includesSubject = rules.some(id => artifact.subject_rules?.some(rule => rule.id === id));
+  const includesStep = rules.some(id => artifact.approval_rules?.some(rule => rule.id === id));
+  const expected = includesSession ? "session_sequence_approved" : includesSubject ? "subject_sequence_approved" : "step_approved";
+  if ((!spent && event.reason !== expected) || (!includesStep && !includesSession && !includesSubject)) return false;
+  if (includesStep && !spent && !sameOrder(rules, event.replay_inputs?.step_evidence?.matches ?? [])) return false;
   return rules.every(id => {
     const session = artifact.session_rules?.find(rule => rule.id === id);
     if (session) return approvable(session) && session.then.includes(capability);
+    const step = artifact.approval_rules?.find(rule => rule.id === id);
+    if (step) return step.capabilities.includes(capability);
     const subject = artifact.subject_rules?.find(rule => rule.id === id);
     return subject && approvable(subject)
       && (subject.then.includes(capability) || subject.any_order === true && subject.first.includes(capability));

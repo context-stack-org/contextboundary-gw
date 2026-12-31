@@ -86,7 +86,9 @@ export class SubjectLedger {
       } catch {
         // A permitted call still counts if completion fails. Only known
         // rejections can be removed by a later decision. Do not dispatch.
-        return { subjectWriteFailed: true, approvalSpent: Boolean(result.approval) };
+        return { subjectWriteFailed: true, approvalSpent: Boolean(result.approval),
+          ...(knownKey && result.approval ? { spentApproval: result.approval,
+            approvalDecidedAt: result.response?.approvalDecidedAt } : {}) };
       }
 
       return result;

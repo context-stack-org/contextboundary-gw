@@ -375,8 +375,13 @@ async function handleToolCall(message, headers, env, ctx) {
   };
   const sessionId = headers.get("mcp-session-id") ?? undefined;
   const invoke = await evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, false, true);
-  if (invoke.approvalSpent) return jsonRpcError(message.id, -32004, "Subject record unavailable",
-    { reason: "approval_spent_not_sent" }, "before-send");
+  if (invoke.approvalSpent) {
+    if (invoke.result.spentApproval) {
+      await storeDecision(env, sessionId, invoke.agentAuth, invoke.receipt, invoke.result);
+      emitAudit(env, invoke.audit, invoke.receipt, ctx);
+    }
+    return jsonRpcError(message.id, -32004, "Subject record unavailable", { reason: "approval_spent_not_sent" }, "before-send");
+  }
   if (!["allow", "modify"].includes(invoke.result.decision)) {
     let approval;
     const { approvalHold, approvalDeclined } = invoke.envelopeContext ?? {};
@@ -617,6 +622,10 @@ async function evaluateAndAudit(identityId, action, env, sessionId, headers, ctx
     if (decided.subjectWriteFailed) {
       result = subjectUnavailable(identity);
       envelopeContext = { subjectLabel: namedSubjects(policyData, action)[0]?.label, approvalSpent: decided.approvalSpent };
+      if (decided.spentApproval) {
+        result = { ...result, reason: "approval_spent_not_sent", spentApproval: decided.spentApproval };
+        envelopeContext.approvalDecidedAt = decided.approvalDecidedAt;
+      }
     } else if (!decided.ok) result = closedEnvelopeResult(identity, decided.reason);
     else {
       result = { ...decided.result, session_trace: decided.prior_action_trace, envelope_drift_review: decided.envelope_drift_review };

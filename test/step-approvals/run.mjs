@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { verifyExport } from "../../src/audit/session-record.js";
+import { replayReceipt } from "../../src/audit/receipts.js";
 import { APPROVAL_DECIDE } from "../../src/audit/approval-proof.js";
 import { signGatewaySeal } from "../../src/identity/gateway-key.js";
 import { hashIntentEnvelope, hmacSha256Hex } from "../../src/intent/canonical.js";
@@ -14,7 +16,7 @@ import { knownAt } from "../../src/intent/step-approval.js";
 import { reviewApproval } from "../../connector/approver.mjs";
 import { gatewayClient } from "../../connector/http.mjs";
 import { exportSession, openSession } from "../../connector/owner.mjs";
-import { createEphemeralR6Fixtures } from "../helpers/r6.mjs";
+import { createEphemeralR6Fixtures, thirdPartyPublicKeys } from "../helpers/r6.mjs";
 import { compiledWorker, fakeSupport, owner } from "../stage-one/demo.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -51,6 +53,9 @@ try {
     const send = policy.capabilities.find(capability => capability.id === mail);
     policy.capabilities.push({ ...send, id: firstMail, description: "Send a fixture mail message" }, { ...send, id: otherMail });
     policy.subject_rules = [];
+    policy.remediation.defer_rules.push({ id: "wait-for-first-mail", action_type: "invoke", capability: firstMail,
+      when: { path: ["payload", "ready"], equals: false }, resume_condition: "first-mail-ready",
+      resume_path: ["payload", "ready"] });
     policy.remediation.defer_rules.push({ id: "wait-for-reset", action_type: "invoke", capability: reset,
       when: { path: ["payload", "ready"], equals: false }, resume_condition: "reset-ready",
       resume_path: ["payload", "ready"] });
@@ -313,6 +318,46 @@ try {
   await assert.rejects(newSession({ targets: { [firstMail]: { subject: "recipient", values: [invisible] } } }), /did not open/);
   console.log("S-STEP-27 PASS absence accepts only missing, null, empty string or empty list");
   console.log("S-STEP-28 PASS format characters fail managed target validation and non-ASCII letters are annotated");
+
+  const trusted = { ...thirdPartyPublicKeys({ agentRegistry, gatewayKeyId, gateway }), approver_keys: registry };
+  for (const context of [session, amended, failures, other]) {
+    const exported = await exportSession(owner, gatewayUrl, context.session_id);
+    const integrity = await verifyExport(exported, trusted);
+    assert.equal(integrity.valid, true, JSON.stringify(integrity));
+    const events = exported.entries.filter(entry => entry.receipt?.events[1].replay_inputs?.step_evidence
+      || entry.receipt?.events[1].spent_approval);
+    assert.ok(events.length);
+    for (const { receipt } of events) {
+      const replay = await replayReceipt(receipt, trusted, fixture.policy);
+      assert.equal(replay.code, "equivalent", JSON.stringify({ replay, event: receipt.events[1] }));
+    }
+    assert.doesNotMatch(JSON.stringify(exported), /off-card@example|listed@example|unavailable@example|example\.invalid/u);
+  }
+  const rawState = await fetch(new URL("/__step-fixture", gatewayUrl), {
+    method: "POST", body: JSON.stringify({ sessionId: card.session_id })
+  });
+  assert.equal(rawState.status, 200);
+  assert.doesNotMatch(JSON.stringify(await rawState.json()), /PRIVATE-FIXTURE-ACCOUNT|private-fixture-account|off-card@example|other-account/u);
+  console.log("S-STEP-20 PASS state, export and audit omit plain targets and signed receipts replay");
+
+  const waiting = await newSession({ expiry: new Date(Date.now() + 172_800_000).toISOString() });
+  const later = { to: address, body: "Deferred fixture letter", ready: false };
+  const heldDeferred = await send(waiting, firstMail, later);
+  assert.equal(heldDeferred.decision, "defer");
+  assert.ok(heldDeferred.resume_token);
+  const deferredAction = { type: "invoke", capability: firstMail, payload: later };
+  const scoped = await subjectKeys(namedSubjects(fixture.policy, deferredAction), deferredAction, null, "local-step-fixture",
+    waiting.session_id, connector.agent_id);
+  await fetch(new URL("/__step-fixture", gatewayUrl), {
+    method: "POST", body: JSON.stringify({ subjectKey: scoped.subjects[0].key, clock: Date.now() + 86_400_010 })
+  });
+  const readyCondition = { id: "first-mail-ready", satisfied: true };
+  const resume = await gatewayClient(waiting)("boundary/deferred.resume", { resume_token: heldDeferred.resume_token, condition: readyCondition },
+    { action: { type: "deferred.resume", resume_token: heldDeferred.resume_token, condition_id: readyCondition.id } });
+  assert.equal(resume.result?.reason, "new_target");
+  assert.equal(resume.result?.approval_request, undefined);
+  assert.equal((await replayReceipt(resume.result.receipt, trusted, fixture.policy)).code, "equivalent");
+  console.log("S-STEP-22 PASS resumption stays held and never creates an approval request");
 } finally {
   await runtime?.dispose();
   if (upstream.listening) await new Promise(done => upstream.close(done));

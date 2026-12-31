@@ -207,7 +207,11 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
       return { ...evaluated, cardTarget: target };
     }
     const reason = target.reason ?? "envelope_violation:target";
-    return { ...evaluated, subjectLabel: target.label, result: {
+    return { ...evaluated, subjectLabel: target.label,
+      ...(reason === "envelope_violation:target" ? {
+        stepEvidence: { capability: candidate.capability, card: "off_card", matches: [] }
+      } : {}),
+      result: {
       ...evaluated.result, decision: "deny", rule_id: "R3", reason, obligation: null, obligations: [],
       ...(reason === "envelope_violation:target" ? { in_envelope: false, envelope_failing_dimension: "target" } : {})
     } };
@@ -259,7 +263,11 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
   const stepMatches = stepApprovalMatches(policyData, action, subject, evaluated.cardTarget);
   const matches = [...earlierMatches, ...stepMatches];
   const match = earlierMatches.find(({ rule }) => rule.outcome === "deny") ?? matches[0];
-  if (!match) return { ...evaluated, subjectDecidedAt, subjectEventId };
+  const stepEvidence = evaluated.cardTarget || policyData.approval_rules?.some(rule => rule.capabilities.includes(action.capability))
+    ? { capability: action.capability, matches: matches.map(({ rule }) => rule.id),
+      ...(evaluated.cardTarget ? { card: evaluated.cardTarget.onCard ? "on_card" : "off_card" } : {}) }
+    : undefined;
+  if (!match) return { ...evaluated, subjectDecidedAt, subjectEventId, stepEvidence };
 
   const { rule, trigger } = match;
   const reason = match.step ? match.reason : match.subject ? "subject_sequence" : "session_sequence";
@@ -274,7 +282,7 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     same_session: item.trigger.same_session, different_agent: item.differentAgent
   } : { capability: item.trigger.action.capability, same_session: true }) : undefined;
   return {
-    matches, ordinary: evaluated.result, subjectDecidedAt, subjectEventId, subjectReview,
+    matches, ordinary: evaluated.result, subjectDecidedAt, subjectEventId, subjectReview, stepEvidence,
     review: approvalPresentation(action.capability, stepMatches, subject, evaluated.cardTarget),
     ...(stepMatches.length ? {
       stepReview: stepMatches.map(({ rule, reason }) => ({ id: rule.id, reason, ...(rule.subject ? { subject: rule.subject } : {}),
@@ -337,7 +345,8 @@ async function recordDecision(txn, state, action, evaluated) {
   const next = evaluated.recordedState ?? appendTrace(evaluated.traceState ?? state, action, evaluated);
   await txn.put("state", next);
   return { ok: true, result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined, approvalDecidedAt,
-    subjectTrigger, subjectLabel, subjectDecidedAt, incompleteApproval: evaluated.incompleteApproval, ...snapshot(next) };
+    subjectTrigger, subjectLabel, subjectDecidedAt, stepEvidence: evaluated.stepEvidence,
+    incompleteApproval: evaluated.incompleteApproval, ...snapshot(next) };
 }
 
 function appendTrace(state, action, evaluated) {

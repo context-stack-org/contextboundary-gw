@@ -1,6 +1,12 @@
-import gateway, { IntentSession, IntentSubject as Subject } from "./worker.js";
+import gateway, { IntentSession as Session, IntentSubject as Subject } from "./worker.js";
 
-export { IntentSession };
+const audit = [];
+
+export class IntentSession extends Session {
+  async fixtureStorage() {
+    return Object.fromEntries(await this.ctx.storage.list());
+  }
+}
 
 export class IntentSubject extends Subject {
   constructor(ctx, env) {
@@ -23,6 +29,10 @@ export class IntentSubject extends Subject {
     this.failKnown = mode;
   }
 
+  setClock(now) {
+    this.ledger.now = () => now;
+  }
+
   async knownState() {
     return [...(await this.ctx.storage.list({ prefix: "known:" })).values()];
   }
@@ -31,12 +41,16 @@ export class IntentSubject extends Subject {
 export default {
   async fetch(request, env, ctx) {
     if (new URL(request.url).pathname === "/__step-fixture") {
-      const { subjectKey, mode, read } = await request.json();
+      const { subjectKey, mode, read, clock, sessionId } = await request.json();
+      if (sessionId) return Response.json({
+        state: await env.INTENT_SESSIONS.getByName(sessionId).fixtureStorage(), audit
+      });
       const subject = env.INTENT_SUBJECTS.getByName(subjectKey);
       if (read) return Response.json(await subject.knownState());
-      await subject.setKnownFailure(mode);
+      if (clock !== undefined) await subject.setClock(clock);
+      else await subject.setKnownFailure(mode);
       return new Response(null, { status: 204 });
     }
-    return gateway.fetch(request, env, ctx);
+    return gateway.fetch(request, { ...env, AUDIT: { writeDataPoint: data => audit.push(data) } }, ctx);
   }
 };

@@ -56,7 +56,9 @@ const data = {
   ])),
   audit: policy.audit,
   ...(policy.session_rules ? { session_rules: policy.session_rules } : {}),
-  ...(policy.subject_rules ? { subjects: policy.subjects, subject_rules: policy.subject_rules } : {})
+  ...(policy.subjects ? { subjects: policy.subjects } : {}),
+  ...(policy.subject_rules ? { subject_rules: policy.subject_rules } : {}),
+  ...(Object.hasOwn(policy, "approval_rules") ? { approval_rules: policy.approval_rules } : {})
 };
 
 await rm(buildDir, { recursive: true, force: true });

@@ -27,7 +27,8 @@
     "test:approval-guards": "node test/approvals/guards.mjs",
     "test:subject-rules": "node test/subjects/compiler.mjs && node test/subjects/ordering.mjs && node test/subjects/values.mjs && node test/subjects/replay.mjs && node test/subjects/run.mjs",
     "test:subject-guards": "node test/subjects/guards.mjs",
-    "demo:subject-rules": "node test/subjects/run.mjs --demo"
+    "demo:subject-rules": "node test/subjects/run.mjs --demo",
+    "test:step-compiler": "node test/step-approvals/compiler.mjs"
   },
   "dependencies": {
     "@open-policy-agent/opa-wasm": "^1.10.0",

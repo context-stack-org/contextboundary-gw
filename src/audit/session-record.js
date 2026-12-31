@@ -107,7 +107,7 @@ export async function verifyExport(record, keys) {
     const event = body.receipt.events[1];
     if (body.request_id) {
       const rule = event.reason === "session_sequence" ? event.session_rule_id
-        : event.reason === "subject_sequence" ? event.subject_rule_id : undefined;
+        : event.reason === "subject_sequence" ? event.subject_rule_id : event.approval_rule_id;
       if (header.version !== APPROVAL_VERSION || body.kind !== "stopped" || !rule || event.action?.type === "deferred.resume"
         || event.decision !== "step_up" || !Array.isArray(body.rules) || !body.rules.includes(rule))
         return failure("Approval request is missing its held action or matching rules.");
@@ -117,7 +117,7 @@ export async function verifyExport(record, keys) {
         rules: body.rules
       });
     }
-    if (["session_sequence_approved", "subject_sequence_approved"].includes(event.reason)) {
+    if (["session_sequence_approved", "subject_sequence_approved", "step_approved"].includes(event.reason)) {
       const id = event.approval?.request_id;
       const decision = decisions.get(id);
       if (!decision || canonicalize(event.approval) !== canonicalize(decision) || !matchesApprovedEvent(decision, event))

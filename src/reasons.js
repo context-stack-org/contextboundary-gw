@@ -36,6 +36,7 @@ export const reasons = Object.freeze({
   subject_sequence: "The gateway stopped the call because an earlier action on the same subject makes it risky. Ask your support lead to check the request.",
   subject_unreadable: "The gateway could not tell which subject this call is about. Ask your support lead to check the request.",
   subject_record_unavailable: "The gateway could not check earlier actions on the subject. Try again later or ask your support lead.",
+  step_approval: "The policy held this call for approval.",
   tier_escalation: "The gateway held this call because it needs higher authority. Ask the approver to review it.",
   insufficient_tier: "The gateway denied this call because the agent lacks the required authority. Ask the session owner to check access.",
   untrusted_source: "The gateway denied this call because the tool's source is untrusted. Ask the session owner for an approved source.",

@@ -278,6 +278,8 @@ function approvalExplanation({ request, waiting, declined, earlier, role, subjec
   if (declined) return { code, text: who + " declined this call. It was not sent. Do not send it again." };
   if (!request) return { code, text: "This call was held and not sent. The session has too many open approval requests." };
   const number = request.request_id;
+  if (request.step_rules?.length) return { code, text: "This call was held and not sent. The policy asks for approval for this step. "
+    + who + " must approve it. Request " + number + ". Wait for the approval, then send the same call once." };
   const cause = subject ? earlier + " was recently allowed for the same " + subject
     : earlier + " was already allowed in this session";
   const text = waiting
@@ -373,11 +375,11 @@ async function handleToolCall(message, headers, env, ctx) {
     const { approvalHold, approvalDeclined } = invoke.envelopeContext ?? {};
     if (approvalHold && !approvalDeclined) {
       const role = invoke.result.obligation.approver_role;
-      const earlier = (invoke.envelopeContext.sessionTrigger ?? invoke.envelopeContext.subjectTrigger).capability;
+      const earlier = (invoke.envelopeContext.sessionTrigger ?? invoke.envelopeContext.subjectTrigger)?.capability;
       const subject = invoke.envelopeContext.subjectLabel;
       try {
         const recorded = await intentSession(env, sessionId).recordApprovalHold({
-          request: { ...approvalHold, role, session_id: sessionId, agent_id: identityId, tool: capability, earlier,
+          request: { ...approvalHold, role, session_id: sessionId, agent_id: identityId, tool: capability, ...(earlier ? { earlier } : {}),
             action_hash: invoke.receipt.events[1].action.action_hash }, receipt: invoke.receipt
         });
         approval = { ...recorded, earlier, role, subject };
@@ -389,8 +391,13 @@ async function handleToolCall(message, headers, env, ctx) {
         return proofError(message.id, false, "before-send");
       if (approvalDeclined) approval = { declined: true, role: approvalDeclined };
     }
-    const formatted = subjectExplanation(invoke.result, invoke.envelopeContext) ?? (!approval && invoke.result.obligation?.approver_role
-      && policyData.session_rules?.some(rule => rule.approvable === true)
+    const incomplete = invoke.result.decision === "step_up" && invoke.envelopeContext?.incompleteApproval;
+    const formatted = incomplete ? {
+      code: invoke.result.reason,
+      text: "This call was held and not sent. It is not complete yet. Send it again when it is ready. Then "
+        + approverName(invoke.result.obligation.approver_role, env) + " must approve it."
+    } : subjectExplanation(invoke.result, invoke.envelopeContext) ?? (!approval && invoke.result.obligation?.approver_role
+      && (invoke.result.approval_rule_id || policyData.session_rules?.some(rule => rule.approvable === true))
       ? explain({ ...invoke.result, audit: invoke.audit }, policyData, "before-send") : undefined);
     if (formatted && invoke.result.obligation?.approver_role) {
       const role = invoke.result.obligation.approver_role;

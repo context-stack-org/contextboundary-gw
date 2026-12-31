@@ -34,11 +34,13 @@ function formatReview(review, local, key) {
       + " at " + localTime(reason.timestamp) + (reason.same_session ? ", in this session" : ", in another session")
       + (reason.different_agent ? ", by another agent" : "") + ", and the two together can be risky."
     : line(reason.capability) + " was already allowed in this session, and the two together can be risky.");
+  const stepReasons = review.step_rules?.map(rule => line(rule.id) + " requires approval for this step.");
+  const allReasons = [...(reasons ?? []), ...(stepReasons ?? [])];
   return [
     "Request " + line(review.request_id),
     "Tool: " + line(review.tool),
     "Arguments: " + display(local.arguments),
-    "Why it was held: " + (reasons?.join("\n") ?? line(review.earlier) + " was already allowed in this session, and the two together can be risky."),
+    "Why it was held: " + (allReasons.length ? allReasons.join("\n") : line(review.earlier) + " was already allowed in this session, and the two together can be risky."),
     "Agent: " + line(review.agent_id),
     "Task reference: " + line(review.task_ref),
     "Held at: " + localTime(review.held_time),

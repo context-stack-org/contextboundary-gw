@@ -66,4 +66,6 @@ jobs:
       - name: Verify public test catalog
         run: python3 test/verify-test-cases.py test/conformance/CONFORMANCE.md "$RUNNER_TEMP/conformance.log" "$RUNNER_TEMP/approvals.log" "$RUNNER_TEMP/subjects.log"
       - run: npm run test:subject-guards
+      - run: npm run test:step-approvals
+      - run: npm run test:step-guards
       - run: npm audit --audit-level=high

@@ -2,6 +2,7 @@ import { stat, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { APPROVAL_DECIDE, APPROVAL_READ, approvalWindow } from "../src/audit/approval-proof.js";
+import { readValue } from "../src/intent/subject-values.js";
 import { actionCommitment } from "../src/identity/signatures.js";
 import { signGatewaySeal } from "../src/identity/gateway-key.js";
 import { gatewayClient } from "./http.mjs";
@@ -36,6 +37,7 @@ function formatReview(review, local, key) {
     : line(reason.capability) + " was already allowed in this session, and the two together can be risky.");
   const stepReasons = review.step_rules?.map(rule => line(rule.id) + " requires approval for this step.");
   const allReasons = [...(reasons ?? []), ...(stepReasons ?? [])];
+  if (review.presentation) return formatStepReview(review, local, key, reasons ?? [], earlier);
   return [
     "Request " + line(review.request_id),
     "Tool: " + line(review.tool),
@@ -50,6 +52,45 @@ function formatReview(review, local, key) {
     "If you approve: one identical call can go through within 15 minutes.",
     "Technical details: " + display({ rules: review.rules, action_hash: review.action_hash,
       policy_hash: review.policy_hash, session_id: review.session_id, approver_role: review.role, approver_key_id: key.key_id })
+  ].join("\n");
+}
+
+function formatStepReview(review, local, key, priorReasons, earlier) {
+  const { description, target, status } = review.presentation;
+  const raw = target ? readValue({ payload: local.arguments }, target.path) : undefined;
+  const value = typeof raw === "string" || Number.isSafeInteger(raw) ? String(raw) : undefined;
+  const marked = value === undefined ? undefined : [...value].map(character => {
+    const code = character.codePointAt(0);
+    return code <= 0x7f ? character : character + " [U+" + code.toString(16).toUpperCase().padStart(4, "0") + "]";
+  }).join("");
+  const label = target ? line(target.label) : "target";
+  const statusText = status?.kind === "new"
+    ? "New. Nobody has approved this " + label + " for this tool in the last " + status.days + (status.days === 1 ? " day." : " days.")
+    : status?.kind === "known" ? "Known. Last approved on " + localTime(status.date).split(" ")[0] + "."
+      : status?.kind === "off_card" ? "Not on the job card." : undefined;
+  const details = { request_id: review.request_id, agent_id: review.agent_id, task_ref: review.task_ref,
+    rules: review.rules, action_hash: review.action_hash, policy_hash: review.policy_hash,
+    session_id: review.session_id, approver_role: review.role, approver_key_id: key.key_id };
+  const seconds = Math.max(0, Math.floor((Date.parse(review.session_end) - Date.parse(review.gateway_time)) / 1000));
+  const byReason = {
+    step_approval: "The policy requires approval every time this tool is used.",
+    new_target: "The policy requires approval for a new target.",
+    off_card_target: "The policy requires approval for a target outside the job card."
+  };
+  return [
+    "What: " + line(review.tool) + (description ? " (" + line(description) + ")" : ""),
+    "For whom: " + (marked === undefined ? "No target is available to display." : label + " " + line(marked)),
+    ...(statusText ? [statusText] : []),
+    "Why it was held",
+    ...priorReasons,
+    ...(review.step_rules ?? []).map(rule => line(rule.id) + ". " + byReason[rule.reason]),
+    "Time left to decide: " + Math.floor(seconds / 60) + " min " + seconds % 60 + " sec",
+    "Actions left on the card: " + review.actions_left,
+    ...earlier,
+    "Content of the call. The agent wrote it.",
+    display(local.arguments),
+    "Technical details",
+    display(details)
   ].join("\n");
 }
 

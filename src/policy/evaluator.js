@@ -2,10 +2,6 @@ import { loadPolicy } from "@open-policy-agent/opa-wasm";
 import policyWasm from "./generated/policy.wasm";
 import policyData from "./generated/data.json";
 
-// The compiler can validate this block before the runtime supports its rules.
-if (policyData.approval_rules?.some(rule => rule.when !== "always"))
-  throw new Error("This gateway does not yet enforce approval_rules");
-
 const CLOSED_CEILING = -1; // Below every effective protection, including zero.
 let policyPromise;
 const detectorPatterns = policyData.egress_detectors.map((detector) => ({

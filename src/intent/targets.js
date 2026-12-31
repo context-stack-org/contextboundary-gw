@@ -1,5 +1,5 @@
 import { canonicalize, hashIntentEnvelope, hmacSha256Hex } from "./canonical.js";
-import { absentPathsClear, normalizeSubjectValue, subjectValue } from "./subject-values.js";
+import { normalizeSubjectValue, ruleSubjectId, subjectValue } from "./subject-values.js";
 
 const object = value => value && typeof value === "object" && !Array.isArray(value);
 
@@ -16,10 +16,11 @@ export async function freezeTargets(envelope, policy, key) {
   const entries = [];
   for (const [capability, entry] of Object.entries(lists)) {
     const subject = policy.subjects?.find(item => item.id === entry?.subject);
+    const expected = ruleSubjectId(policy, capability);
     if (!envelope.authorized.capabilities.includes(capability) || !subject
-      || !Object.hasOwn(subject.from, capability) || !Array.isArray(entry.values) || !entry.values.length)
+      || (expected && expected !== subject.id) || !Object.hasOwn(subject.from, capability) || !Array.isArray(entry.values) || !entry.values.length)
       return { reason: "invalid_targets" };
-    const values = entry.values.map(value => normalizeSubjectValue(value, subject.match));
+    const values = entry.values.map(value => normalizeSubjectValue(value, subject.match, true));
     if (values.some(value => value === undefined)) return { reason: "invalid_targets" };
     const tags = await Promise.all([...new Set(values)]
       .map(value => targetTag(key, envelope.session_id, capability, subject.id, value)));
@@ -38,10 +39,9 @@ export async function checkCardTarget({ targets, envelope }, action, originalAct
   const subject = policy.subjects?.find(item => item.id === list.subject);
   const label = subject?.label ?? "target";
   if (!subject || typeof key !== "string" || !key) return { reason: "subject_record_unavailable", label };
-  const value = subjectValue(action, subject);
-  const original = originalAction ?? action;
-  if (value === undefined || !absentPathsClear(action, subject) || !absentPathsClear(original, subject)
-    || originalAction && (originalAction.capability !== action.capability || subjectValue(originalAction, subject) !== value))
+  const value = subjectValue(action, subject, true);
+  if (value === undefined || originalAction && (originalAction.capability !== action.capability
+    || subjectValue(originalAction, subject, true) !== value))
     return { reason: "subject_unreadable", label };
   const digest = await targetTag(key, envelope.session_id, action.capability, subject.id, value);
   return { subject: subject.id, label, onCard: list.tags.includes(digest) };

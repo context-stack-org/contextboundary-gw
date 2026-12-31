@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { APPROVAL_DECIDE } from "../../src/audit/approval-proof.js";
+import { signGatewaySeal } from "../../src/identity/gateway-key.js";
+import { hashIntentEnvelope, hmacSha256Hex } from "../../src/intent/canonical.js";
+import { namedSubjects, subjectKeys } from "../../src/intent/subject-values.js";
+import { knownAt } from "../../src/intent/step-approval.js";
 import { reviewApproval } from "../../connector/approver.mjs";
 import { gatewayClient } from "../../connector/http.mjs";
 import { exportSession, openSession } from "../../connector/owner.mjs";
@@ -17,26 +23,43 @@ const reset = "reset-user-password";
 const mfa = "change-mfa-device";
 const mail = "send-external-message";
 const suppress = "suppress-alert";
-const counts = new Map([reset, mfa, mail, suppress].map(tool => [tool, 0]));
+const firstMail = "send-first-mail", otherMail = "send-other-mail";
+const otherRole = "role:run-lead-other";
+const otherAgentId = "agent:run-l3-other";
+const counts = new Map([reset, mfa, mail, suppress, firstMail, otherMail].map(tool => [tool, 0]));
 const upstream = fakeSupport(undefined, counts);
 let runtime;
 try {
   const { agent, gateway, keyId, gatewayKeyId, agentRegistry } = await createEphemeralR6Fixtures();
+  const otherPair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+  const otherKeyId = "step-other-agent";
+  agentRegistry[otherAgentId] = [{ key_id: otherKeyId, public_jwk: await crypto.subtle.exportKey("jwk", otherPair.publicKey) }];
   const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
   const approver = { role: owner.role, key_id: "step-approver",
     private_jwk: await crypto.subtle.exportKey("jwk", pair.privateKey) };
   const registry = { [owner.role]: [{ key_id: approver.key_id,
     public_jwk: await crypto.subtle.exportKey("jwk", pair.publicKey) }] };
-  const fixture = await compiledWorker(scratch, process.env.STEP_GUARDS_SOURCE ?? root, false, false, "p-approval.yaml", null, policy => {
+  const fixture = await compiledWorker(scratch, process.env.STEP_GUARDS_SOURCE ?? root, false, false, "p-approval.yaml", "test/step-approvals/wrapper.mjs", policy => {
     policy.subjects = [{ id: "account", label: "user account", match: "ascii_case_insensitive",
       from: { [reset]: ["payload", "user"] } }];
+    policy.subjects.push({ id: "recipient", label: "mail address", match: "ascii_case_insensitive",
+      from: { [firstMail]: ["payload", "to"], [otherMail]: ["payload", "to"] },
+      must_be_absent: { [firstMail]: [["payload", "cc"], ["payload", "bcc"]] } });
+    policy.subjects.push({ id: "alternate-recipient", label: "other address", from: { [firstMail]: ["payload", "other"] } });
+    policy.session_rules.push({ id: "mail-after-suppression", first: [suppress], then: [firstMail], approvable: true });
+    policy.identities.find(identity => identity.id === otherAgentId).accountable_owner = otherRole;
+    const send = policy.capabilities.find(capability => capability.id === mail);
+    policy.capabilities.push({ ...send, id: firstMail, description: "Send a fixture mail message" }, { ...send, id: otherMail });
     policy.subject_rules = [];
     policy.remediation.defer_rules.push({ id: "wait-for-reset", action_type: "invoke", capability: reset,
       when: { path: ["payload", "ready"], equals: false }, resume_condition: "reset-ready",
       resume_path: ["payload", "ready"] });
     policy.approval_rules = [
       { id: "ask-for-mail", when: "always", capabilities: [mail] },
-      { id: "ask-for-mfa", when: "always", capabilities: [mfa] }
+      { id: "ask-for-mfa", when: "always", capabilities: [mfa] },
+      { id: "first-address", when: "new_target", capabilities: [firstMail, otherMail], subject: "recipient", known_for_days: 1 },
+      { id: "off-card-address", when: "off_card_target", capabilities: [firstMail], subject: "recipient" },
+      { id: "ask-for-other-mail", when: "always", capabilities: [otherMail] }
     ];
   });
   upstream.listen(0, "127.0.0.1");
@@ -44,7 +67,8 @@ try {
   runtime = new Miniflare(convertV4MiniflareOptions({
     host: "127.0.0.1", port: 0, modulesRoot: scratch, modules: fixture.modules,
     compatibilityDate: "2026-07-08",
-    durableObjects: { INTENT_SESSIONS: { className: "IntentSession", useSQLite: true } },
+    durableObjects: { INTENT_SESSIONS: { className: "IntentSession", useSQLite: true },
+      INTENT_SUBJECTS: { className: "IntentSubject", useSQLite: true } },
     bindings: {
       UPSTREAM_MCP_URL: "http://127.0.0.1:" + upstream.address().port + "/mcp",
       GATEWAY_ED25519_KEY_ID: gatewayKeyId, GATEWAY_ED25519_PRIVATE_JWK: JSON.stringify(gateway.private_jwk),
@@ -55,19 +79,37 @@ try {
   }));
   const gatewayUrl = new URL("/mcp", await runtime.ready).href;
   const connector = { gateway: gatewayUrl, agent_id: "agent:run-l3", key_id: keyId, private_jwk: agent.private_jwk };
-  const newSession = (options = {}) => openSession(connector, owner, {
+  const foreignAgent = { gateway: gatewayUrl, agent_id: otherAgentId, key_id: otherKeyId,
+    private_jwk: await crypto.subtle.exportKey("jwk", otherPair.privateKey) };
+  const newSession = (options = {}, foreign = false) => openSession(foreign ? foreignAgent : connector,
+    foreign ? { ...owner, role: otherRole } : owner, {
     task_ref: "FIXTURE-STEP", allowed_tools: [...counts.keys()], action_limit: 35,
     expiry: new Date(Date.now() + 120_000).toISOString(), ...options
   });
+  async function amendmentSession(targets) {
+    const session = { ...connector, session_id: randomUUID() };
+    const envelope = {
+      envelope_id: randomUUID(), session_id: session.session_id, task_ref: "FIXTURE-AMEND",
+      declared_by: owner.role, declared_at: new Date().toISOString(), amendment_policy: "approval_required",
+      authorized: { capabilities: [...counts.keys()], sources: owner.sources, endpoints: owner.endpoints,
+        egress_tier_ceiling: owner.egress_tier, autonomy_tier_ceiling: owner.autonomy_tier, targets },
+      limits: { max_actions: 20, expires_at: new Date(Date.now() + 120_000).toISOString() }
+    };
+    const ownerProof = await hmacSha256Hex(owner.bootstrap_key, await hashIntentEnvelope(envelope));
+    const opened = await gatewayClient(session)("boundary/session.start", { intent_envelope: envelope },
+      { action: { type: "session.start" }, ownerProof });
+    assert.equal(opened.result?.decision, "allow");
+    return session;
+  }
   const send = async (session, capability, payload) => {
     const reply = await gatewayClient(session)("tools/call", { name: capability, arguments: payload },
       { action: { type: "invoke", capability, payload } });
     assert.ok(reply.result, JSON.stringify(reply.error));
     return reply.result;
   };
-  const approve = (session, held, tool, args) => reviewApproval(approver, {
+  const approve = (session, held, tool, args, show = () => {}, choice = "approve") => reviewApproval(approver, {
     gateway: gatewayUrl, session_id: session.session_id, request_id: held.approval_request.id, tool, arguments: args
-  }, { show() {}, ask: () => "approve" });
+  }, { show, ask: () => choice });
 
   const session = await newSession();
   const incomplete = await send(session, mail, { ready: false, body: "test fixture" });
@@ -136,6 +178,141 @@ try {
   await assert.rejects(newSession({
     targets: { [reset]: { subject: "account", values: [] } } }), /did not open/);
   console.log("S-STEP-10 PASS invalid target lists are refused");
+
+  const address = "first@example.invalid";
+  const letter = { to: address, body: "First fixture letter" };
+  const mailCard = await newSession({ targets: { [firstMail]: { subject: "recipient", values: [address] } } });
+  const first = await send(mailCard, firstMail, letter);
+  assert.equal(first.reason, "new_target");
+  await approve(mailCard, first, firstMail, letter);
+  assert.equal((await send(await newSession(), firstMail, letter)).reason, "new_target");
+  assert.equal(counts.get(firstMail), 0);
+  await send(mailCard, firstMail, letter);
+  assert.equal(counts.get(firstMail), 1);
+  await send(await newSession(), firstMail, { to: "FIRST@example.invalid", body: "Second fixture letter" });
+  assert.equal(counts.get(firstMail), 2);
+  console.log("S-STEP-03 PASS first use learns the target across sessions and content");
+  console.log("S-STEP-07 PASS an outstanding approval alone does not teach the target");
+
+  assert.equal((await send(await newSession({}, true), firstMail, letter)).reason, "new_target");
+  assert.equal((await send(await newSession(), otherMail, letter)).reason, "new_target");
+  assert.equal((await send(await newSession(), firstMail, { ...letter, cc: ["extra@example.invalid"] })).reason, "subject_unreadable");
+  assert.equal((await send(await newSession(), firstMail, { ...letter, to: [address] })).reason, "subject_unreadable");
+  assert.equal((await send(await newSession(), firstMail, { ...letter, to: address + " " })).reason, "subject_unreadable");
+  assert.equal((await send(await newSession(), firstMail, { ...letter, to: "a".repeat(257) })).reason, "subject_unreadable");
+  const twoSessions = await Promise.all([newSession(), newSession()]);
+  const secondAddress = { to: "concurrent@example.invalid", body: "Fixture letter" };
+  const parallel = await Promise.all(twoSessions.map(context => send(context, firstMail, secondAddress)));
+  assert.deepEqual(parallel.map(result => result.reason), ["new_target", "new_target"]);
+  const start = 1_700_000_000_000;
+  const now = start + 86_400_000;
+  assert.equal(knownAt({ lastApprovedAt: start, decidedAt: now }, { known_for_days: 1 }), true);
+  assert.equal(knownAt({ lastApprovedAt: start, decidedAt: now + 1 }, { known_for_days: 1 }), false);
+  console.log("S-STEP-04 PASS accountable role separates knowledge");
+  console.log("S-STEP-05 PASS tool separates knowledge");
+  console.log("S-STEP-06 PASS known interval includes the exact boundary");
+  console.log("S-STEP-15 PASS missing or malformed targets are denied");
+  console.log("S-STEP-16 PASS alternate recipient paths must be empty");
+  console.log("S-STEP-17 PASS concurrent new-target calls both hold");
+
+  const failures = await newSession();
+  const failing = { to: "unavailable@example.invalid", body: "Fixture letter" };
+  const failureAction = { type: "invoke", capability: firstMail, payload: failing };
+  const keys = await subjectKeys(namedSubjects(fixture.policy, failureAction), failureAction, null, "local-step-fixture",
+    failures.session_id, connector.agent_id);
+  const failKnown = async mode => {
+    const response = await fetch(new URL("/__step-fixture", gatewayUrl), {
+      method: "POST", body: JSON.stringify({ subjectKey: keys.subjects[0].key, mode })
+    });
+    assert.equal(response.status, 204);
+  };
+  await failKnown("get");
+  assert.equal((await send(failures, firstMail, failing)).reason, "subject_record_unavailable");
+  await failKnown(null);
+  const toApprove = await send(failures, firstMail, failing);
+  await approve(failures, toApprove, firstMail, failing);
+  const beforeFailure = counts.get(firstMail);
+  await failKnown("put");
+  const failed = await gatewayClient(failures)("tools/call", { name: firstMail, arguments: failing }, { action: failureAction });
+  assert.equal(failed.error?.data?.reason, "approval_spent_not_sent");
+  assert.equal(counts.get(firstMail), beforeFailure);
+  await failKnown(null);
+  assert.equal((await send(failures, firstMail, failing)).decision, "step_up");
+  assert.equal(counts.get(firstMail), beforeFailure);
+  console.log("S-STEP-18 PASS unavailable known state denies, and a failed write spends approval without dispatch");
+
+  const amended = await amendmentSession({
+    [reset]: { subject: "account", values: ["listed-account"] },
+    [firstMail]: { subject: "recipient", values: ["listed@example.invalid"] }
+  });
+  const notListed = await send(amended, reset, { user: "not-listed-account" });
+  assert.equal(notListed.decision, "deny");
+  assert.equal(notListed.reason, "envelope_violation:target");
+  assert.equal(notListed.approval_request, undefined);
+  const offCard = { to: "off-card@example.invalid", body: "Fixture letter" };
+  const offCardHold = await send(amended, firstMail, offCard);
+  assert.equal(offCardHold.decision, "step_up");
+  assert.ok(offCardHold.approval_request);
+  await send(amended, suppress, {});
+  const mixedHold = await send(amended, firstMail, offCard);
+  assert.equal(mixedHold.reason, "session_sequence");
+  const event = mixedHold.receipt.events[1];
+  const partial = {
+    purpose: APPROVAL_DECIDE, session_id: amended.session_id, request_id: mixedHold.approval_request.id,
+    action_hash: event.action.action_hash, agent_id: connector.agent_id, policy_hash: event.policy_hash,
+    rules: ["off-card-address"], decision: "approve", role: approver.role, key_id: approver.key_id,
+    time: new Date().toISOString(), end_time: new Date(Date.now() + 60_000).toISOString()
+  };
+  const refusedPartial = await gatewayClient({ gateway: gatewayUrl, session_id: amended.session_id })(
+    "boundary/approval.decide", { ...partial, signature: await signGatewaySeal(approver, partial) });
+  assert.equal(refusedPartial.error?.data?.reason, "approval_refused");
+  let reviewText;
+  const combined = await approve(amended, mixedHold, firstMail, offCard, text => { reviewText = text; });
+  assert.deepEqual(combined.rules, ["mail-after-suppression", "first-address", "off-card-address"]);
+  for (const line of ["What: ", "For whom: ", "Not on the job card.", "Why it was held", "Time left to decide:",
+    "Actions left on the card:", "Content of the call. The agent wrote it.", "Technical details"]) assert.ok(reviewText.includes(line));
+  assert.ok(reviewText.indexOf("For whom:") < reviewText.indexOf("Why it was held"));
+  assert.ok(reviewText.indexOf("Content of the call.") < reviewText.indexOf("Technical details"));
+  const beforeMixed = counts.get(firstMail);
+  await send(amended, firstMail, offCard);
+  assert.equal(counts.get(firstMail), beforeMixed + 1);
+  await assert.rejects(newSession({ targets: { [firstMail]: { subject: "alternate-recipient", values: [address] } } }), /did not open/);
+  console.log("S-STEP-24 PASS amendment policy never substitutes for an off-card rule");
+  console.log("S-STEP-25 PASS the exact approval names off-card, new-target and earlier session rules");
+
+  const other = await newSession();
+  const lookalike = { to: "caf\u00e9@example.invalid", body: "Fixture letter" };
+  const otherAction = { type: "invoke", capability: otherMail, payload: lookalike };
+  const otherTarget = (await subjectKeys(namedSubjects(fixture.policy, otherAction), otherAction, null, "local-step-fixture",
+    other.session_id, connector.agent_id)).subjects[0].key;
+  const readKnown = async () => (await fetch(new URL("/__step-fixture", gatewayUrl), {
+    method: "POST", body: JSON.stringify({ subjectKey: otherTarget, read: true })
+  })).json();
+  const otherHeld = await send(other, otherMail, lookalike);
+  const initial = await approve(other, otherHeld, otherMail, lookalike, text => {
+    assert.match(text, /café \[U\+00E9\]@example\.invalid/);
+    assert.match(text, /New\. Nobody has approved this mail address/);
+  });
+  assert.deepEqual(initial.rules, ["first-address", "ask-for-other-mail"]);
+  await send(other, otherMail, lookalike);
+  const initialKnown = await readKnown();
+  assert.equal(initialKnown.length, 1);
+  const repeat = await send(other, otherMail, lookalike);
+  const alwaysOnly = await approve(other, repeat, otherMail, lookalike, text => assert.match(text, /Known\. Last approved on/));
+  assert.deepEqual(alwaysOnly.rules, ["ask-for-other-mail"]);
+  await send(other, otherMail, lookalike);
+  assert.deepEqual(await readKnown(), initialKnown);
+  console.log("S-STEP-26 PASS an approval for another rule does not renew a known target");
+
+  for (const value of [" ", 0, false, {}, [""]])
+    assert.equal((await send(await newSession(), firstMail, { to: address, cc: value })).reason, "subject_unreadable");
+  for (const value of [null, "", []])
+    assert.equal((await send(await newSession(), firstMail, { to: "fresh@example.invalid", cc: value })).reason, "new_target");
+  const invisible = "part\u200b@example.invalid";
+  assert.equal((await send(await newSession(), firstMail, { to: invisible })).reason, "subject_unreadable");
+  await assert.rejects(newSession({ targets: { [firstMail]: { subject: "recipient", values: [invisible] } } }), /did not open/);
+  console.log("S-STEP-27 PASS absence accepts only missing, null, empty string or empty list");
+  console.log("S-STEP-28 PASS format characters fail managed target validation and non-ASCII letters are annotated");
 } finally {
   await runtime?.dispose();
   if (upstream.listening) await new Promise(done => upstream.close(done));

@@ -8,6 +8,7 @@ import { policyArtifactHash } from "../audit/receipts.js";
 import policyData from "../policy/generated/data.json";
 import { capabilityRecord, evaluateBoundary, identityRecord } from "../policy/evaluator.js";
 import { applyDeclaredTransform, declaredTransforms, deferredCondition, resumeAction } from "../r4/transforms.js";
+import { offCardMatches, stepApprovalMatches } from "./step-approval.js";
 import { findSubjectTrigger } from "./subject-ledger.js";
 import { namedSubjects } from "./subject-values.js";
 import { canonicalize, sha256Hex } from "./canonical.js";
@@ -101,7 +102,8 @@ export class IntentSession extends DurableObject {
             evaluated.approvalHold = {
               policy_hash, rules: evaluated.matches.map(({ rule }) => rule.id),
               ...(evaluated.subjectReview ? { reasons: evaluated.subjectReview } : {}),
-              ...(evaluated.stepReview ? { step_rules: evaluated.stepReview } : {})
+              ...(evaluated.stepReview ? { step_rules: evaluated.stepReview } : {}),
+              ...(evaluated.review ? { presentation: evaluated.review } : {})
             };
 
         }
@@ -112,7 +114,7 @@ export class IntentSession extends DurableObject {
         const records = (await txn.get("deferred")) ?? {};
         records[token] = {
           status: "pending", identity_id: identityId, defer_rule: rule,
-          ...(state.targets && Object.hasOwn(state.targets, action.capability)
+          ...((state.targets && Object.hasOwn(state.targets, action.capability)) || subject?.target
             ? { sealed_action: await sealDeferred(action, this.env.BOUNDARY_SUBJECT_KEY, state.envelope.session_id, token) }
             : { action }),
           created_at: new Date().toISOString()
@@ -199,7 +201,11 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     if (!evaluated.result.in_envelope) return evaluated;
     const target = await checkCardTarget(current, candidate, originalAction ?? (candidate === action ? null : action),
       policyData, targetKey);
-    if (!target || target.onCard) return evaluated;
+    if (!target) return evaluated;
+    if (target.onCard || ["allow", "modify", "defer"].includes(evaluated.result.decision)
+      && policyData.approval_rules?.some(rule => offCardMatches(rule, candidate, target))) {
+      return { ...evaluated, cardTarget: target };
+    }
     const reason = target.reason ?? "envelope_violation:target";
     return { ...evaluated, subjectLabel: target.label, result: {
       ...evaluated.result, decision: "deny", rule_id: "R3", reason, obligation: null, obligations: [],
@@ -239,7 +245,7 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     return { ...evaluated, result: { ...base, decision: "deny", reason: subject.reason, rule_id: "R3",
       obligation: null, obligations: [] }, subjectLabel: subject.label };
   }
-  const subjectMatches = subject?.history ? policyData.subject_rules.flatMap(rule => {
+  const subjectMatches = subject?.history ? (policyData.subject_rules ?? []).flatMap(rule => {
     if (rule.subject !== subject.id) return [];
     const earlier = findSubjectTrigger(rule, subject.history, action.capability, subject.decidedAt);
     if (!earlier) return [];
@@ -250,9 +256,7 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     return [{ rule, trigger, subject: true, label: subject.label, differentAgent: earlier.identityTag !== subject.identityTag }];
   }) : [];
   const earlierMatches = [...sessionMatches, ...subjectMatches];
-  const stepMatches = (policyData.approval_rules ?? []).filter(rule =>
-    rule.when === "always" && rule.capabilities.includes(action.capability))
-    .map(rule => ({ rule: { ...rule, approvable: true, outcome: "step_up" }, step: true, reason: "step_approval" }));
+  const stepMatches = stepApprovalMatches(policyData, action, subject, evaluated.cardTarget);
   const matches = [...earlierMatches, ...stepMatches];
   const match = earlierMatches.find(({ rule }) => rule.outcome === "deny") ?? matches[0];
   if (!match) return { ...evaluated, subjectDecidedAt, subjectEventId };
@@ -271,8 +275,10 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
   } : { capability: item.trigger.action.capability, same_session: true }) : undefined;
   return {
     matches, ordinary: evaluated.result, subjectDecidedAt, subjectEventId, subjectReview,
+    review: approvalPresentation(action.capability, stepMatches, subject, evaluated.cardTarget),
     ...(stepMatches.length ? {
-      stepReview: stepMatches.map(({ rule, reason }) => ({ id: rule.id, reason })),
+      stepReview: stepMatches.map(({ rule, reason }) => ({ id: rule.id, reason, ...(rule.subject ? { subject: rule.subject } : {}),
+        ...(rule.when === "new_target" ? { known_for_days: rule.known_for_days ?? 90 } : {}) })),
       incompleteApproval: evaluated.result.decision === "defer" || Boolean(deferredCondition(action))
     } : {}),
     result: { ...base, decision: rule.outcome, rule_id: "R3", reason, obligation,
@@ -282,6 +288,25 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     ...(match.subject ? { subjectTrigger: trigger, subjectLabel: match.label }
       : match.step ? {} : { sessionTrigger: { seq: trigger.seq, capability: trigger.action.capability } }),
     traceEventType: "invoke", drift: evaluated.drift
+  };
+}
+
+function approvalPresentation(capability, stepMatches, subject, card) {
+  if (!stepMatches.length && !subject?.target && !card) return undefined;
+  const declared = (policyData.subjects ?? []).filter(item => Object.hasOwn(item.from, capability));
+  const subjectId = card?.subject ?? subject?.id ?? stepMatches.find(item => item.rule.subject)?.rule.subject;
+  const displaySubject = subjectId ? declared.find(item => item.id === subjectId)
+    : declared.length === 1 ? declared[0] : undefined;
+  const newRule = stepMatches.find(item => item.reason === "new_target")?.rule;
+  const status = card?.onCard === false ? { kind: "off_card" }
+    : newRule ? { kind: "new", days: newRule.known_for_days ?? 90 }
+      : Number.isFinite(subject?.lastApprovedAt) ? { kind: "known", date: new Date(subject.lastApprovedAt).toISOString() }
+        : undefined;
+  const description = capabilityRecord(capability)?.description;
+  return {
+    ...(typeof description === "string" && description ? { description } : {}),
+    ...(displaySubject ? { target: { label: displaySubject.label, path: displaySubject.from[capability] } } : {}),
+    ...(status ? { status } : {})
   };
 }
 

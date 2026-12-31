@@ -333,7 +333,8 @@ async function handleDeferredResume(message, headers, env, ctx) {
   } else {
     const session = intentSession(env, sessionId);
     const parameters = { resumeToken, identityId, condition };
-    const deferred = policyData.subject_rules?.length ? await session.readDeferred(parameters) : null;
+    const tracked = policyData.subject_rules?.length || policyData.approval_rules?.some(rule => rule.when !== "always");
+    const deferred = tracked ? await session.readDeferred(parameters) : null;
     const resumed = deferred ? await coordinateSubject(env, sessionId, parameters, deferred.action, deferred.originalAction)
       : await session.resume(parameters);
     r4Context = resumed.r4Context ?? r4Context;
@@ -346,7 +347,9 @@ async function handleDeferredResume(message, headers, env, ctx) {
       result = { ...resumed.result, session_trace: resumed.prior_action_trace };
       envelopeContext = resumed;
     } else {
-      result = { ...closedEnvelopeResult(identity, resumed.reason), rule_id: "R4", reason: resumed.reason, resume_token: resumeToken };
+      result = { ...closedEnvelopeResult(identity, resumed.reason),
+        rule_id: resumed.reason === "subject_record_unavailable" ? "R3" : "R4",
+        reason: resumed.reason, resume_token: resumeToken };
     }
   }
   const policyHash = await policyArtifactHash(policyData);

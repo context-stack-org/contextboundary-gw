@@ -25,6 +25,8 @@ for (const days of [undefined, 1, 90, 365]) {
 assert.doesNotThrow(() => validateSubjectRules({
   capabilities: [{ id: "reset" }], approval_rules: [policy().approval_rules[0]]
 }));
+assert.doesNotThrow(() => validateSubjectRules({ capabilities: [], subjects: [], approval_rules: [] }));
+assert.throws(() => validateSubjectRules({ capabilities: [], approval_rules: [] }), /requires a subjects list/);
 console.log("PASS valid approval rule kinds, optional subject declarations and known-target windows");
 
 const invalid = [

@@ -33,6 +33,8 @@ export function validateSubjectRules(policy) {
     throw new Error("subjects and subject_rules must both be lists");
   if (hasApprovals && !Array.isArray(policy.approval_rules))
     throw new Error("approval_rules must be a list");
+  if (hasApprovals && !policy.approval_rules.length && !hasSubjects)
+    throw new Error("An empty approval_rules list requires a subjects list");
 
   const capabilities = new Set(policy.capabilities.map(({ id }) => id));
   const subjects = new Map();
@@ -50,13 +52,16 @@ export function validateSubjectRules(policy) {
         || deferrals.some(rule => rule.capability === capability && overlaps(path, rule.resume_path)))
         throw new Error("A subject path must not overlap a remediation or resume path");
     }
-    if (hasApprovals && Object.hasOwn(subject, "must_be_absent")) {
+    if (Object.hasOwn(subject, "must_be_absent")) {
       if (!mapping(subject.must_be_absent))
         throw new Error("Subject must_be_absent must map capabilities to argument paths");
       for (const [capability, paths] of Object.entries(subject.must_be_absent)) {
         if (!Object.hasOwn(subject.from, capability) || !Array.isArray(paths)
           || !paths.length || !paths.every(subjectPath))
           throw new Error("Subject must_be_absent must name non-empty lists of signed argument paths");
+        if (paths.some(path => transforms.some(transform => overlaps(path, transform.path))
+          || deferrals.some(rule => rule.capability === capability && overlaps(path, rule.resume_path))))
+          throw new Error("A must_be_absent path must not overlap a remediation or resume path");
       }
     }
     subjects.set(subject.id, subject);

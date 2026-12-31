@@ -4,22 +4,23 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { verifyExport } from "../../src/audit/session-record.js";
-import { replayReceipt } from "../../src/audit/receipts.js";
 import { APPROVAL_DECIDE } from "../../src/audit/approval-proof.js";
 import { signGatewaySeal } from "../../src/identity/gateway-key.js";
 import { hashIntentEnvelope, hmacSha256Hex } from "../../src/intent/canonical.js";
 import { namedSubjects, subjectKeys } from "../../src/intent/subject-values.js";
-import { knownAt } from "../../src/intent/step-approval.js";
-import { reviewApproval } from "../../connector/approver.mjs";
 import { gatewayClient } from "../../connector/http.mjs";
 import { exportSession, openSession } from "../../connector/owner.mjs";
 import { createEphemeralR6Fixtures, thirdPartyPublicKeys } from "../helpers/r6.mjs";
 import { compiledWorker, fakeSupport, owner } from "../stage-one/demo.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
+const source = process.env.STEP_GUARDS_SOURCE ?? root;
+const { knownAt } = await import(pathToFileURL(resolve(source, "src/intent/step-approval.js")).href);
+const { reviewApproval } = await import(pathToFileURL(resolve(source, "connector/approver.mjs")).href);
+const { replayReceipt } = await import(pathToFileURL(resolve(source, "src/audit/receipts.js")).href);
 const scratch = await mkdtemp(resolve(tmpdir(), "step-approvals-"));
 const reset = "reset-user-password";
 const mfa = "change-mfa-device";
@@ -41,7 +42,7 @@ try {
     private_jwk: await crypto.subtle.exportKey("jwk", pair.privateKey) };
   const registry = { [owner.role]: [{ key_id: approver.key_id,
     public_jwk: await crypto.subtle.exportKey("jwk", pair.publicKey) }] };
-  const fixture = await compiledWorker(scratch, process.env.STEP_GUARDS_SOURCE ?? root, false, false, "p-approval.yaml", "test/step-approvals/wrapper.mjs", policy => {
+  const fixture = await compiledWorker(scratch, source, false, false, "p-approval.yaml", "test/step-approvals/wrapper.mjs", policy => {
     policy.subjects = [{ id: "account", label: "user account", match: "ascii_case_insensitive",
       from: { [reset]: ["payload", "user"] } }];
     policy.subjects.push({ id: "recipient", label: "mail address", match: "ascii_case_insensitive",
@@ -52,7 +53,9 @@ try {
     policy.identities.find(identity => identity.id === otherAgentId).accountable_owner = otherRole;
     const send = policy.capabilities.find(capability => capability.id === mail);
     policy.capabilities.push({ ...send, id: firstMail, description: "Send a fixture mail message" }, { ...send, id: otherMail });
-    policy.subject_rules = [];
+    policy.subjects[0].from[mfa] = ["payload", "user"];
+    policy.subject_rules = [{ id: "same-account-change", subject: "account", first: [reset], then: [mfa],
+      within_hours: 1, outcome: "step_up", approvable: true }];
     policy.remediation.defer_rules.push({ id: "wait-for-first-mail", action_type: "invoke", capability: firstMail,
       when: { path: ["payload", "ready"], equals: false }, resume_condition: "first-mail-ready",
       resume_path: ["payload", "ready"] });
@@ -142,7 +145,7 @@ try {
   const device = { user: "fixture-account" };
   const both = await send(mixed, mfa, device);
   assert.equal(both.reason, "session_sequence");
-  assert.deepEqual((await approve(mixed, both, mfa, device)).rules, ["account-takeover", "ask-for-mfa"]);
+  assert.deepEqual((await approve(mixed, both, mfa, device)).rules, ["account-takeover", "same-account-change", "ask-for-mfa"]);
   await send(mixed, mfa, device);
   assert.equal(counts.get(mfa), 1);
   const denied = await newSession();
@@ -152,6 +155,7 @@ try {
   assert.equal(refused.session_rule_id, "deny-account-change");
   assert.equal(refused.approval_request, undefined);
   assert.equal(counts.get(mfa), 1);
+  console.log("S-STEP-14 PASS approval names session, subject and always rules");
   console.log("S-STEP-13 PASS session deny takes precedence and session and step matches are collected");
 
   const target = "PRIVATE-FIXTURE-ACCOUNT";
@@ -197,11 +201,17 @@ try {
   await send(await newSession(), firstMail, { to: "FIRST@example.invalid", body: "Second fixture letter" });
   assert.equal(counts.get(firstMail), 2);
   console.log("S-STEP-03 PASS first use learns the target across sessions and content");
-  console.log("S-STEP-07 PASS an outstanding approval alone does not teach the target");
+  const declinedAddress = { to: "declined@example.invalid" };
+  const declineSession = await newSession();
+  const declinedHold = await send(declineSession, firstMail, declinedAddress);
+  await approve(declineSession, declinedHold, firstMail, declinedAddress, undefined, "decline");
+  assert.equal((await send(await newSession(), firstMail, declinedAddress)).reason, "new_target");
+  console.log("S-STEP-07 PASS outstanding and declined approvals do not teach a target");
 
   assert.equal((await send(await newSession({}, true), firstMail, letter)).reason, "new_target");
   assert.equal((await send(await newSession(), otherMail, letter)).reason, "new_target");
   assert.equal((await send(await newSession(), firstMail, { ...letter, cc: ["extra@example.invalid"] })).reason, "subject_unreadable");
+  assert.equal((await send(await newSession(), firstMail, { body: "Missing target" })).reason, "subject_unreadable");
   assert.equal((await send(await newSession(), firstMail, { ...letter, to: [address] })).reason, "subject_unreadable");
   assert.equal((await send(await newSession(), firstMail, { ...letter, to: address + " " })).reason, "subject_unreadable");
   assert.equal((await send(await newSession(), firstMail, { ...letter, to: "a".repeat(257) })).reason, "subject_unreadable");
@@ -213,6 +223,7 @@ try {
   const now = start + 86_400_000;
   assert.equal(knownAt({ lastApprovedAt: start, decidedAt: now }, { known_for_days: 1 }), true);
   assert.equal(knownAt({ lastApprovedAt: start, decidedAt: now + 1 }, { known_for_days: 1 }), false);
+  assert.equal(knownAt({ lastApprovedAt: start, decidedAt: now + 1 }, { known_for_days: 2 }), true);
   console.log("S-STEP-04 PASS accountable role separates knowledge");
   console.log("S-STEP-05 PASS tool separates knowledge");
   console.log("S-STEP-06 PASS known interval includes the exact boundary");
@@ -282,6 +293,8 @@ try {
   await send(amended, firstMail, offCard);
   assert.equal(counts.get(firstMail), beforeMixed + 1);
   await assert.rejects(newSession({ targets: { [firstMail]: { subject: "alternate-recipient", values: [address] } } }), /did not open/);
+  console.log("S-STEP-11 PASS an off-card rule can hold an otherwise eligible call");
+  console.log("S-STEP-12 PASS a signed approval missing either rule does not cover the call");
   console.log("S-STEP-24 PASS amendment policy never substitutes for an off-card rule");
   console.log("S-STEP-25 PASS the exact approval names off-card, new-target and earlier session rules");
 
@@ -307,6 +320,7 @@ try {
   assert.deepEqual(alwaysOnly.rules, ["ask-for-other-mail"]);
   await send(other, otherMail, lookalike);
   assert.deepEqual(await readKnown(), initialKnown);
+  console.log("S-STEP-02 PASS always stays approvable after the same target becomes known");
   console.log("S-STEP-26 PASS an approval for another rule does not renew a known target");
 
   for (const value of [" ", 0, false, {}, [""]])

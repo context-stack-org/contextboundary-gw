@@ -292,6 +292,10 @@ function approvalExplanation({ request, waiting, declined, earlier, role, subjec
 function subjectExplanation(result, context) {
   const label = context?.subjectLabel;
   if (!label) return undefined;
+  if (result.reason === "envelope_violation:target") return {
+    code: result.reason,
+    text: "This call was not sent. The job card does not allow this " + label + ". Ask the owner of the session."
+  };
   if (result.reason === "subject_unreadable") return {
     code: result.reason, text: "The gateway could not tell which " + label
       + " this call is about, so it was not sent. Ask your support lead to check the request."

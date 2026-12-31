@@ -12,11 +12,23 @@ function readValue(action, path) {
 
 export function subjectValue(action, subject) {
   if (!Object.hasOwn(subject.from, action.capability)) return undefined;
-  const raw = readValue(action, subject.from[action.capability]);
+  return normalizeSubjectValue(readValue(action, subject.from[action.capability]), subject.match);
+}
+
+export function absentPathsClear(action, subject) {
+  const paths = Object.hasOwn(subject.must_be_absent ?? {}, action.capability) ? subject.must_be_absent[action.capability] : [];
+  return Array.isArray(paths) && paths.every(path => {
+    if (!Array.isArray(path) || path[0] !== "payload") return false;
+    const value = readValue(action, path);
+    return value === undefined || value === null || value === "" || Array.isArray(value) && value.length === 0;
+  });
+}
+
+export function normalizeSubjectValue(raw, match) {
   if (Number.isSafeInteger(raw)) return String(raw);
   if (typeof raw !== "string" || !raw || raw.length > 512 || [...raw].length > 256
     || controlCharacters.test(raw) || outsideWhitespace.test(raw)) return undefined;
-  return subject.match === "ascii_case_insensitive" ? raw.replace(/[A-Z]/gu, c => c.toLowerCase()) : raw;
+  return match === "ascii_case_insensitive" ? raw.replace(/[A-Z]/gu, c => c.toLowerCase()) : raw;
 }
 
 export function namedSubjects(policy, action) {

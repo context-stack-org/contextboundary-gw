@@ -4,7 +4,7 @@ const fallback = "The gateway did not allow the request. Give the displayed code
 const invalidSessionCodes = [
   "identity_unbound", "invalid_envelope", "session_id_mismatch", "invalid_declared_at", "declared_by_agent",
   "declared_by_not_accountable_owner", "invalid_authorized_set", "invalid_autonomy_tier",
-  "autonomy_tier_ceiling_exceeds_agent", "invalid_egress_tier_ceiling", "invalid_limits",
+  "autonomy_tier_ceiling_exceeds_agent", "invalid_egress_tier_ceiling", "invalid_limits", "invalid_targets",
   "invalid_drift_review_threshold", "invalid_amendment_policy", "envelope_hash_mismatch"
 ];
 const checkTarget = "The call may have run. Check the target system before trying again.";

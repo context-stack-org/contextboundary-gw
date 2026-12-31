@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { openDeferred, sealDeferred } from "./deferred-target.js";
+import { checkCardTarget, freezeTargets } from "./targets.js";
 import { appendEntry, readExport } from "../audit/session-record.js";
 import { approvalFor, approverAccess, recordHold } from "./approvals.js";
 import { keyForGateway } from "../audit/approval-proof.js";
@@ -42,9 +44,12 @@ export class IntentSession extends DurableObject {
     const validation = await validateIntentEnvelope(envelope, identity, sessionId);
     if (!validation.valid) return { ok: false, reason: validation.reason };
 
+    const card = await freezeTargets(validation.envelope, policyData, this.env.BOUNDARY_SUBJECT_KEY);
+    if (card.reason) return { ok: false, reason: card.reason };
     const state = {
       envelope: validation.envelope,
-      envelope_hash: validation.envelope_hash,
+      envelope_hash: validation.envelope.envelope_hash,
+      ...(card.targets ? { targets: card.targets } : {}),
       prior_action_trace: [],
       envelope_drift_count: 0,
       envelope_drift_review: false
@@ -71,7 +76,9 @@ export class IntentSession extends DurableObject {
     return this.ctx.storage.transaction(async (txn) => {
       const state = await txn.get("state");
       if (!state?.envelope) return { ok: false, reason: "no_envelope" };
-      const evaluated = await evaluateAction(state, identityId, action, { subject: subject ?? requireSubject(action) });
+      const evaluated = await evaluateAction(state, identityId, action, {
+        subject: subject ?? requireSubject(action), targetKey: this.env.BOUNDARY_SUBJECT_KEY
+      });
       if (toolSession && evaluated.matches && evaluated.result.decision === "step_up") {
         const policy_hash = await policyArtifactHash(policyData);
         const { approval, approvalDecidedAt, declined } = await approvalFor(txn,
@@ -104,7 +111,10 @@ export class IntentSession extends DurableObject {
         const token = crypto.randomUUID();
         const records = (await txn.get("deferred")) ?? {};
         records[token] = {
-          status: "pending", identity_id: identityId, action, defer_rule: rule,
+          status: "pending", identity_id: identityId, defer_rule: rule,
+          ...(state.targets && Object.hasOwn(state.targets, action.capability)
+            ? { sealed_action: await sealDeferred(action, this.env.BOUNDARY_SUBJECT_KEY, state.envelope.session_id, token) }
+            : { action }),
           created_at: new Date().toISOString()
         };
         await txn.put("deferred", records);
@@ -120,8 +130,14 @@ export class IntentSession extends DurableObject {
 
   async readDeferred({ resumeToken, identityId, condition }) {
     const records = (await this.ctx.storage.get("deferred")) ?? {};
-    const record = records[resumeToken];
+    let record = records[resumeToken];
     if (record?.status !== "pending" || record.identity_id !== identityId) return null;
+    const state = await this.ctx.storage.get("state");
+    try {
+      record = await openDeferred(record, this.env.BOUNDARY_SUBJECT_KEY, state.envelope.session_id, resumeToken);
+    } catch {
+      return null;
+    }
     const action = resumeAction(record, condition);
     return action ? { action, originalAction: record.action } : null;
   }
@@ -135,13 +151,22 @@ export class IntentSession extends DurableObject {
       if (record?.status !== "pending" || record.identity_id !== identityId)
         return { ok: false, reason: "deferred_record_unavailable" };
 
-      const action = resumeAction(record, condition);
+      let opened;
+      try {
+        opened = await openDeferred(record, this.env.BOUNDARY_SUBJECT_KEY, state.envelope.session_id, resumeToken);
+      } catch {
+        return { ok: false, reason: "subject_record_unavailable" };
+      }
+      const action = resumeAction(opened, condition);
       if (!action) return {
         ok: false, reason: "resume_condition_unmet",
-        r4Context: { resume_token: resumeToken, resulting_action_hash: await sha256Hex(canonicalize(record.action)) }
+        r4Context: { resume_token: resumeToken, resulting_action_hash: await sha256Hex(canonicalize(opened.action)) }
       };
 
-      const evaluated = await evaluateAction(state, identityId, action, { remediate: false, subject: subject ?? requireSubject(record.action) ?? requireSubject(action) });
+      const evaluated = await evaluateAction(state, identityId, action, {
+        remediate: false, subject: subject ?? requireSubject(opened.action) ?? requireSubject(action),
+        targetKey: this.env.BOUNDARY_SUBJECT_KEY, originalAction: opened.action
+      });
       deferred[resumeToken] = { ...record, status: "resumed", resumed_at: new Date().toISOString(),
         resumed_decision: evaluated.result.decision };
       await txn.put("deferred", deferred);
@@ -164,13 +189,22 @@ function requireSubject(action) {
   if (subject) return { reason: "subject_record_unavailable", label: subject.label };
 }
 
-async function evaluateAction(state, identityId, action, { remediate = true, subject } = {}) {
+async function evaluateAction(state, identityId, action, { remediate = true, subject, targetKey, originalAction } = {}) {
   async function evaluate(candidate, current = state) {
-    return evaluateIntentEnvelope({
+    const evaluated = evaluateIntentEnvelope({
       envelope: current.envelope, priorActionTrace: current.prior_action_trace, action: candidate,
       baseResult: await evaluateBoundary(identityId, candidate, current), capability: capabilityRecord(candidate.capability),
       now: subject?.decidedAt
     });
+    if (!evaluated.result.in_envelope) return evaluated;
+    const target = await checkCardTarget(current, candidate, originalAction ?? (candidate === action ? null : action),
+      policyData, targetKey);
+    if (!target || target.onCard) return evaluated;
+    const reason = target.reason ?? "envelope_violation:target";
+    return { ...evaluated, subjectLabel: target.label, result: {
+      ...evaluated.result, decision: "deny", rule_id: "R3", reason, obligation: null, obligations: [],
+      ...(reason === "envelope_violation:target" ? { in_envelope: false, envelope_failing_dimension: "target" } : {})
+    } };
   }
 
   let evaluated = await evaluate(action);

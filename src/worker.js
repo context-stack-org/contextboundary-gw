@@ -278,6 +278,8 @@ function approvalExplanation({ request, waiting, declined, earlier, role, subjec
   if (declined) return { code, text: who + " declined this call. It was not sent. Do not send it again." };
   if (!request) return { code, text: "This call was held and not sent. The session has too many open approval requests." };
   const number = request.request_id;
+  if (request.step_rules?.length) return { code, text: "This call was held and not sent. The policy asks for approval for this step. "
+    + who + " must approve it. Request " + number + ". Wait for the approval, then send the same call once." };
   const cause = subject ? earlier + " was recently allowed for the same " + subject
     : earlier + " was already allowed in this session";
   const text = waiting
@@ -290,6 +292,10 @@ function approvalExplanation({ request, waiting, declined, earlier, role, subjec
 function subjectExplanation(result, context) {
   const label = context?.subjectLabel;
   if (!label) return undefined;
+  if (result.reason === "envelope_violation:target") return {
+    code: result.reason,
+    text: "This call was not sent. The job card does not allow this " + label + ". Ask the owner of the session."
+  };
   if (result.reason === "subject_unreadable") return {
     code: result.reason, text: "The gateway could not tell which " + label
       + " this call is about, so it was not sent. Ask your support lead to check the request."
@@ -327,7 +333,8 @@ async function handleDeferredResume(message, headers, env, ctx) {
   } else {
     const session = intentSession(env, sessionId);
     const parameters = { resumeToken, identityId, condition };
-    const deferred = policyData.subject_rules?.length ? await session.readDeferred(parameters) : null;
+    const tracked = policyData.subject_rules?.length || policyData.approval_rules?.some(rule => rule.when !== "always");
+    const deferred = tracked ? await session.readDeferred(parameters) : null;
     const resumed = deferred ? await coordinateSubject(env, sessionId, parameters, deferred.action, deferred.originalAction)
       : await session.resume(parameters);
     r4Context = resumed.r4Context ?? r4Context;
@@ -340,7 +347,9 @@ async function handleDeferredResume(message, headers, env, ctx) {
       result = { ...resumed.result, session_trace: resumed.prior_action_trace };
       envelopeContext = resumed;
     } else {
-      result = { ...closedEnvelopeResult(identity, resumed.reason), rule_id: "R4", reason: resumed.reason, resume_token: resumeToken };
+      result = { ...closedEnvelopeResult(identity, resumed.reason),
+        rule_id: resumed.reason === "subject_record_unavailable" ? "R3" : "R4",
+        reason: resumed.reason, resume_token: resumeToken };
     }
   }
   const policyHash = await policyArtifactHash(policyData);
@@ -366,18 +375,23 @@ async function handleToolCall(message, headers, env, ctx) {
   };
   const sessionId = headers.get("mcp-session-id") ?? undefined;
   const invoke = await evaluateAndAudit(identityId, action, env, sessionId, headers, ctx, false, true);
-  if (invoke.approvalSpent) return jsonRpcError(message.id, -32004, "Subject record unavailable",
-    { reason: "approval_spent_not_sent" }, "before-send");
+  if (invoke.approvalSpent) {
+    if (invoke.result.spentApproval) {
+      await storeDecision(env, sessionId, invoke.agentAuth, invoke.receipt, invoke.result);
+      emitAudit(env, invoke.audit, invoke.receipt, ctx);
+    }
+    return jsonRpcError(message.id, -32004, "Subject record unavailable", { reason: "approval_spent_not_sent" }, "before-send");
+  }
   if (!["allow", "modify"].includes(invoke.result.decision)) {
     let approval;
     const { approvalHold, approvalDeclined } = invoke.envelopeContext ?? {};
     if (approvalHold && !approvalDeclined) {
       const role = invoke.result.obligation.approver_role;
-      const earlier = (invoke.envelopeContext.sessionTrigger ?? invoke.envelopeContext.subjectTrigger).capability;
+      const earlier = (invoke.envelopeContext.sessionTrigger ?? invoke.envelopeContext.subjectTrigger)?.capability;
       const subject = invoke.envelopeContext.subjectLabel;
       try {
         const recorded = await intentSession(env, sessionId).recordApprovalHold({
-          request: { ...approvalHold, role, session_id: sessionId, agent_id: identityId, tool: capability, earlier,
+          request: { ...approvalHold, role, session_id: sessionId, agent_id: identityId, tool: capability, ...(earlier ? { earlier } : {}),
             action_hash: invoke.receipt.events[1].action.action_hash }, receipt: invoke.receipt
         });
         approval = { ...recorded, earlier, role, subject };
@@ -389,8 +403,13 @@ async function handleToolCall(message, headers, env, ctx) {
         return proofError(message.id, false, "before-send");
       if (approvalDeclined) approval = { declined: true, role: approvalDeclined };
     }
-    const formatted = subjectExplanation(invoke.result, invoke.envelopeContext) ?? (!approval && invoke.result.obligation?.approver_role
-      && policyData.session_rules?.some(rule => rule.approvable === true)
+    const incomplete = invoke.result.decision === "step_up" && invoke.envelopeContext?.incompleteApproval;
+    const formatted = incomplete ? {
+      code: invoke.result.reason,
+      text: "This call was held and not sent. It is not complete yet. Send it again when it is ready. Then "
+        + approverName(invoke.result.obligation.approver_role, env) + " must approve it."
+    } : subjectExplanation(invoke.result, invoke.envelopeContext) ?? (!approval && invoke.result.obligation?.approver_role
+      && (invoke.result.approval_rule_id || policyData.session_rules?.some(rule => rule.approvable === true))
       ? explain({ ...invoke.result, audit: invoke.audit }, policyData, "before-send") : undefined);
     if (formatted && invoke.result.obligation?.approver_role) {
       const role = invoke.result.obligation.approver_role;
@@ -603,6 +622,10 @@ async function evaluateAndAudit(identityId, action, env, sessionId, headers, ctx
     if (decided.subjectWriteFailed) {
       result = subjectUnavailable(identity);
       envelopeContext = { subjectLabel: namedSubjects(policyData, action)[0]?.label, approvalSpent: decided.approvalSpent };
+      if (decided.spentApproval) {
+        result = { ...result, reason: "approval_spent_not_sent", spentApproval: decided.spentApproval };
+        envelopeContext.approvalDecidedAt = decided.approvalDecidedAt;
+      }
     } else if (!decided.ok) result = closedEnvelopeResult(identity, decided.reason);
     else {
       result = { ...decided.result, session_trace: decided.prior_action_trace, envelope_drift_review: decided.envelope_drift_review };

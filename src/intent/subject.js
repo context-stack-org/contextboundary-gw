@@ -1,12 +1,21 @@
 import { DurableObject } from "cloudflare:workers";
+import { hmacSha256Hex, canonicalize } from "./canonical.js";
+import { knownWindow } from "./step-approval.js";
 import { SubjectLedger } from "./subject-ledger.js";
 import { namedSubjects, subjectKeys } from "./subject-values.js";
 import policyData from "../policy/generated/data.json";
 
+const knownWindows = new Map();
+for (const rule of policyData.approval_rules ?? []) {
+  if (rule.when !== "new_target") continue;
+  for (const capability of rule.capabilities)
+    knownWindows.set(capability, Math.max(knownWindows.get(capability) ?? 0, knownWindow(rule)));
+}
+
 export class IntentSubject extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.ledger = new SubjectLedger(ctx.storage);
+    this.ledger = new SubjectLedger(ctx.storage, Date.now, knownWindows);
   }
 
   async alarm() {
@@ -18,13 +27,21 @@ export class IntentSubject extends DurableObject {
     const decide = context => resume ? session.resume(context) : session.decide(context);
     let started = false;
     try {
-      const outcome = await this.ledger.decide({ windowMs: subject.windowMs, capability, sessionTag, identityTag },
+      const role = policyData.identities[parameters.identityId]?.accountable_owner;
+      const knownTag = subject.knownWindowMs ? await hmacSha256Hex(this.env.BOUNDARY_SUBJECT_KEY,
+        canonicalize(["known", capability, role])) : undefined;
+      const outcome = await this.ledger.decide({ windowMs: subject.windowMs, capability, sessionTag, identityTag,
+        knownTag, knownWindowMs: subject.knownWindowMs },
         async reservation => {
           started = true;
           const response = await decide({ ...parameters, subject: {
-            ...reservation, id: subject.id, label: subject.label, sessionTag, identityTag
+            ...reservation, id: subject.id, label: subject.label, target: subject.target, sessionTag, identityTag
           } });
-          return { decision: response.result?.decision, approval: response.result?.approval, response };
+          const approval = response.result?.approval;
+          const teachesTarget = approval?.rules.some(id => policyData.approval_rules?.some(rule =>
+            rule.id === id && rule.when === "new_target" && rule.capabilities.includes(capability)));
+          return { decision: response.result?.decision, approval, response,
+            learnedAt: teachesTarget ? Date.parse(approval.time) : undefined };
         });
       return outcome.subjectWriteFailed ? outcome : outcome.response;
     } catch {

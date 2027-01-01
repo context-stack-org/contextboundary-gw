@@ -107,7 +107,7 @@ export async function verifyExport(record, keys) {
     const event = body.receipt.events[1];
     if (body.request_id) {
       const rule = event.reason === "session_sequence" ? event.session_rule_id
-        : event.reason === "subject_sequence" ? event.subject_rule_id : undefined;
+        : event.reason === "subject_sequence" ? event.subject_rule_id : event.approval_rule_id;
       if (header.version !== APPROVAL_VERSION || body.kind !== "stopped" || !rule || event.action?.type === "deferred.resume"
         || event.decision !== "step_up" || !Array.isArray(body.rules) || !body.rules.includes(rule))
         return failure("Approval request is missing its held action or matching rules.");
@@ -117,7 +117,7 @@ export async function verifyExport(record, keys) {
         rules: body.rules
       });
     }
-    if (["session_sequence_approved", "subject_sequence_approved"].includes(event.reason)) {
+    if (["session_sequence_approved", "subject_sequence_approved", "step_approved"].includes(event.reason)) {
       const id = event.approval?.request_id;
       const decision = decisions.get(id);
       if (!decision || canonicalize(event.approval) !== canonicalize(decision) || !matchesApprovedEvent(decision, event))
@@ -130,6 +130,15 @@ export async function verifyExport(record, keys) {
         return failure("Approval outcome does not match its authorisation.");
       }
     } else if (event.approval) return failure("Unexpected approval on an ordinary decision.");
+    if (event.spent_approval) {
+      const id = event.spent_approval.request_id;
+      const statement = decisions.get(id);
+      if (uses.has(id) || event.reason !== "approval_spent_not_sent" || event.decision !== "deny" || !statement
+        || canonicalize(event.spent_approval) !== canonicalize(statement)
+        || !matchesApprovedEvent(statement, { ...event, decision: "allow" }))
+        return failure("Spent approval does not match its recorded decision.");
+      uses.add(id);
+    }
     if (body.kind === "authorisation") unknown.set(index, hash);
     if (body.kind === "outcome") {
       if (unknown.get(body.authorisation_index) !== body.authorisation_hash)

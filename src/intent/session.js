@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { openDeferred, sealDeferred } from "./deferred-target.js";
+import { checkCardTarget, freezeTargets } from "./targets.js";
 import { appendEntry, readExport } from "../audit/session-record.js";
 import { approvalFor, approverAccess, recordHold } from "./approvals.js";
 import { keyForGateway } from "../audit/approval-proof.js";
@@ -6,6 +8,7 @@ import { policyArtifactHash } from "../audit/receipts.js";
 import policyData from "../policy/generated/data.json";
 import { capabilityRecord, evaluateBoundary, identityRecord } from "../policy/evaluator.js";
 import { applyDeclaredTransform, declaredTransforms, deferredCondition, resumeAction } from "../r4/transforms.js";
+import { offCardMatches, stepApprovalMatches } from "./step-approval.js";
 import { findSubjectTrigger } from "./subject-ledger.js";
 import { namedSubjects } from "./subject-values.js";
 import { canonicalize, sha256Hex } from "./canonical.js";
@@ -42,9 +45,12 @@ export class IntentSession extends DurableObject {
     const validation = await validateIntentEnvelope(envelope, identity, sessionId);
     if (!validation.valid) return { ok: false, reason: validation.reason };
 
+    const card = await freezeTargets(validation.envelope, policyData, this.env.BOUNDARY_SUBJECT_KEY);
+    if (card.reason) return { ok: false, reason: card.reason };
     const state = {
       envelope: validation.envelope,
-      envelope_hash: validation.envelope_hash,
+      envelope_hash: validation.envelope.envelope_hash,
+      ...(card.targets ? { targets: card.targets } : {}),
       prior_action_trace: [],
       envelope_drift_count: 0,
       envelope_drift_review: false
@@ -71,15 +77,18 @@ export class IntentSession extends DurableObject {
     return this.ctx.storage.transaction(async (txn) => {
       const state = await txn.get("state");
       if (!state?.envelope) return { ok: false, reason: "no_envelope" };
-      const evaluated = await evaluateAction(state, identityId, action, { subject: subject ?? requireSubject(action) });
+      const evaluated = await evaluateAction(state, identityId, action, {
+        subject: subject ?? requireSubject(action), targetKey: this.env.BOUNDARY_SUBJECT_KEY
+      });
       if (toolSession && evaluated.matches && evaluated.result.decision === "step_up") {
         const policy_hash = await policyArtifactHash(policyData);
         const { approval, approvalDecidedAt, declined } = await approvalFor(txn,
           { session_id: toolSession, agent_id: identityId, policy_hash }, action,
           deferredCondition(action) ? { ...evaluated, ordinary: null } : evaluated, this.env, policyData);
         if (approval) {
-          const reason = evaluated.matches.some(match => !match.subject)
-            ? "session_sequence_approved" : "subject_sequence_approved";
+          const reason = evaluated.matches.some(match => !match.subject && !match.step)
+            ? "session_sequence_approved" : evaluated.matches.some(match => match.subject)
+              ? "subject_sequence_approved" : "step_approved";
           evaluated.result = { ...evaluated.ordinary, reason, rule_id: "R3", approval };
           evaluated.approvalDecidedAt = approvalDecidedAt;
         } else if (declined) {
@@ -92,7 +101,9 @@ export class IntentSession extends DurableObject {
           if (Array.isArray(entries) && entries.some(entry => keyForGateway(this.env, policyData, role, entry?.key_id)))
             evaluated.approvalHold = {
               policy_hash, rules: evaluated.matches.map(({ rule }) => rule.id),
-              ...(evaluated.subjectReview ? { reasons: evaluated.subjectReview } : {})
+              ...(evaluated.subjectReview ? { reasons: evaluated.subjectReview } : {}),
+              ...(evaluated.stepReview ? { step_rules: evaluated.stepReview } : {}),
+              ...(evaluated.review ? { presentation: evaluated.review } : {})
             };
 
         }
@@ -102,7 +113,10 @@ export class IntentSession extends DurableObject {
         const token = crypto.randomUUID();
         const records = (await txn.get("deferred")) ?? {};
         records[token] = {
-          status: "pending", identity_id: identityId, action, defer_rule: rule,
+          status: "pending", identity_id: identityId, defer_rule: rule,
+          ...((state.targets && Object.hasOwn(state.targets, action.capability)) || subject?.target
+            ? { sealed_action: await sealDeferred(action, this.env.BOUNDARY_SUBJECT_KEY, state.envelope.session_id, token) }
+            : { action }),
           created_at: new Date().toISOString()
         };
         await txn.put("deferred", records);
@@ -118,8 +132,14 @@ export class IntentSession extends DurableObject {
 
   async readDeferred({ resumeToken, identityId, condition }) {
     const records = (await this.ctx.storage.get("deferred")) ?? {};
-    const record = records[resumeToken];
+    let record = records[resumeToken];
     if (record?.status !== "pending" || record.identity_id !== identityId) return null;
+    const state = await this.ctx.storage.get("state");
+    try {
+      record = await openDeferred(record, this.env.BOUNDARY_SUBJECT_KEY, state.envelope.session_id, resumeToken);
+    } catch {
+      return null;
+    }
     const action = resumeAction(record, condition);
     return action ? { action, originalAction: record.action } : null;
   }
@@ -133,13 +153,22 @@ export class IntentSession extends DurableObject {
       if (record?.status !== "pending" || record.identity_id !== identityId)
         return { ok: false, reason: "deferred_record_unavailable" };
 
-      const action = resumeAction(record, condition);
+      let opened;
+      try {
+        opened = await openDeferred(record, this.env.BOUNDARY_SUBJECT_KEY, state.envelope.session_id, resumeToken);
+      } catch {
+        return { ok: false, reason: "subject_record_unavailable" };
+      }
+      const action = resumeAction(opened, condition);
       if (!action) return {
         ok: false, reason: "resume_condition_unmet",
-        r4Context: { resume_token: resumeToken, resulting_action_hash: await sha256Hex(canonicalize(record.action)) }
+        r4Context: { resume_token: resumeToken, resulting_action_hash: await sha256Hex(canonicalize(opened.action)) }
       };
 
-      const evaluated = await evaluateAction(state, identityId, action, { remediate: false, subject: subject ?? requireSubject(record.action) ?? requireSubject(action) });
+      const evaluated = await evaluateAction(state, identityId, action, {
+        remediate: false, subject: subject ?? requireSubject(opened.action) ?? requireSubject(action),
+        targetKey: this.env.BOUNDARY_SUBJECT_KEY, originalAction: opened.action
+      });
       deferred[resumeToken] = { ...record, status: "resumed", resumed_at: new Date().toISOString(),
         resumed_decision: evaluated.result.decision };
       await txn.put("deferred", deferred);
@@ -162,13 +191,30 @@ function requireSubject(action) {
   if (subject) return { reason: "subject_record_unavailable", label: subject.label };
 }
 
-async function evaluateAction(state, identityId, action, { remediate = true, subject } = {}) {
+async function evaluateAction(state, identityId, action, { remediate = true, subject, targetKey, originalAction } = {}) {
   async function evaluate(candidate, current = state) {
-    return evaluateIntentEnvelope({
+    const evaluated = evaluateIntentEnvelope({
       envelope: current.envelope, priorActionTrace: current.prior_action_trace, action: candidate,
       baseResult: await evaluateBoundary(identityId, candidate, current), capability: capabilityRecord(candidate.capability),
       now: subject?.decidedAt
     });
+    if (!evaluated.result.in_envelope) return evaluated;
+    const target = await checkCardTarget(current, candidate, originalAction ?? (candidate === action ? null : action),
+      policyData, targetKey);
+    if (!target) return evaluated;
+    if (target.onCard || ["allow", "modify", "defer"].includes(evaluated.result.decision)
+      && policyData.approval_rules?.some(rule => offCardMatches(rule, candidate, target))) {
+      return { ...evaluated, cardTarget: target };
+    }
+    const reason = target.reason ?? "envelope_violation:target";
+    return { ...evaluated, subjectLabel: target.label,
+      ...(reason === "envelope_violation:target" ? {
+        stepEvidence: { capability: candidate.capability, card: "off_card", matches: [] }
+      } : {}),
+      result: {
+      ...evaluated.result, decision: "deny", rule_id: "R3", reason, obligation: null, obligations: [],
+      ...(reason === "envelope_violation:target" ? { in_envelope: false, envelope_failing_dimension: "target" } : {})
+    } };
   }
 
   let evaluated = await evaluate(action);
@@ -203,7 +249,7 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     return { ...evaluated, result: { ...base, decision: "deny", reason: subject.reason, rule_id: "R3",
       obligation: null, obligations: [] }, subjectLabel: subject.label };
   }
-  const subjectMatches = subject?.history ? policyData.subject_rules.flatMap(rule => {
+  const subjectMatches = subject?.history ? (policyData.subject_rules ?? []).flatMap(rule => {
     if (rule.subject !== subject.id) return [];
     const earlier = findSubjectTrigger(rule, subject.history, action.capability, subject.decidedAt);
     if (!earlier) return [];
@@ -213,29 +259,62 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     };
     return [{ rule, trigger, subject: true, label: subject.label, differentAgent: earlier.identityTag !== subject.identityTag }];
   }) : [];
-  const matches = [...sessionMatches, ...subjectMatches];
-  const match = subjectMatches.length ? matches.find(({ rule }) => rule.outcome === "deny") ?? matches[0] : sessionMatch;
-  if (!match) return { ...evaluated, subjectDecidedAt, subjectEventId };
+  const earlierMatches = [...sessionMatches, ...subjectMatches];
+  const stepMatches = stepApprovalMatches(policyData, action, subject, evaluated.cardTarget);
+  const matches = [...earlierMatches, ...stepMatches];
+  const match = earlierMatches.find(({ rule }) => rule.outcome === "deny") ?? matches[0];
+  const stepEvidence = evaluated.cardTarget || policyData.approval_rules?.some(rule => rule.capabilities.includes(action.capability))
+    ? { capability: action.capability, matches: matches.map(({ rule }) => rule.id),
+      ...(evaluated.cardTarget ? { card: evaluated.cardTarget.onCard ? "on_card" : "off_card" } : {}) }
+    : undefined;
+  if (!match) return { ...evaluated, subjectDecidedAt, subjectEventId, stepEvidence };
 
   const { rule, trigger } = match;
-  const reason = match.subject ? "subject_sequence" : "session_sequence";
+  const reason = match.step ? match.reason : match.subject ? "subject_sequence" : "session_sequence";
   const obligation = rule.outcome === "step_up" ? {
     approval_required: true, approver_role: identityRecord(identityId).accountable_owner,
     reason, rule_id: "R3"
   } : null;
   const { transform_id, original_action_hash, resulting_action_hash, ...base } = evaluated.result;
-  const subjectReview = subjectMatches.length ? matches.map(item => item.subject ? {
+  const subjectReview = subjectMatches.length || stepMatches.length && earlierMatches.length
+    ? earlierMatches.map(item => item.subject ? {
     capability: item.trigger.capability, timestamp: item.trigger.timestamp, label: item.label,
     same_session: item.trigger.same_session, different_agent: item.differentAgent
   } : { capability: item.trigger.action.capability, same_session: true }) : undefined;
   return {
-    matches, ordinary: evaluated.result, subjectDecidedAt, subjectEventId, subjectReview,
+    matches, ordinary: evaluated.result, subjectDecidedAt, subjectEventId, subjectReview, stepEvidence,
+    review: approvalPresentation(action.capability, stepMatches, subject, evaluated.cardTarget),
+    ...(stepMatches.length ? {
+      stepReview: stepMatches.map(({ rule, reason }) => ({ id: rule.id, reason, ...(rule.subject ? { subject: rule.subject } : {}),
+        ...(rule.when === "new_target" ? { known_for_days: rule.known_for_days ?? 90 } : {}) })),
+      incompleteApproval: evaluated.result.decision === "defer" || Boolean(deferredCondition(action))
+    } : {}),
     result: { ...base, decision: rule.outcome, rule_id: "R3", reason, obligation,
-      ...(match.subject ? { subject_rule_id: rule.id } : { session_rule_id: rule.id }),
+      ...(match.step ? { approval_rule_id: rule.id } : match.subject
+        ? { subject_rule_id: rule.id } : { session_rule_id: rule.id }),
       obligations: obligation ? [obligation] : [] },
     ...(match.subject ? { subjectTrigger: trigger, subjectLabel: match.label }
-      : { sessionTrigger: { seq: trigger.seq, capability: trigger.action.capability } }),
+      : match.step ? {} : { sessionTrigger: { seq: trigger.seq, capability: trigger.action.capability } }),
     traceEventType: "invoke", drift: evaluated.drift
+  };
+}
+
+function approvalPresentation(capability, stepMatches, subject, card) {
+  if (!stepMatches.length && !subject?.target && !card) return undefined;
+  const declared = (policyData.subjects ?? []).filter(item => Object.hasOwn(item.from, capability));
+  const subjectId = card?.subject ?? subject?.id ?? stepMatches.find(item => item.rule.subject)?.rule.subject;
+  const displaySubject = subjectId ? declared.find(item => item.id === subjectId)
+    : declared.length === 1 ? declared[0] : undefined;
+  const newRule = stepMatches.find(item => item.reason === "new_target")?.rule;
+  const status = card?.onCard === false ? { kind: "off_card" }
+    : newRule ? { kind: "new", days: newRule.known_for_days ?? 90 }
+      : Number.isFinite(subject?.lastApprovedAt) ? { kind: "known", date: new Date(subject.lastApprovedAt).toISOString() }
+        : undefined;
+  const description = capabilityRecord(capability)?.description;
+  return {
+    ...(typeof description === "string" && description ? { description } : {}),
+    ...(displaySubject ? { target: { label: displaySubject.label, path: displaySubject.from[capability] } } : {}),
+    ...(status ? { status } : {})
   };
 }
 
@@ -265,7 +344,9 @@ async function recordDecision(txn, state, action, evaluated) {
   const { subjectTrigger, subjectLabel, subjectDecidedAt } = evaluated;
   const next = evaluated.recordedState ?? appendTrace(evaluated.traceState ?? state, action, evaluated);
   await txn.put("state", next);
-  return { ok: true, result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined, approvalDecidedAt, subjectTrigger, subjectLabel, subjectDecidedAt, ...snapshot(next) };
+  return { ok: true, result, sessionTrigger, executionAction, r4Context, approvalHold, approvalDeclined, approvalDecidedAt,
+    subjectTrigger, subjectLabel, subjectDecidedAt, stepEvidence: evaluated.stepEvidence,
+    incompleteApproval: evaluated.incompleteApproval, ...snapshot(next) };
 }
 
 function appendTrace(state, action, evaluated) {
@@ -279,6 +360,7 @@ function appendTrace(state, action, evaluated) {
       ...(evaluated.subjectDecidedAt ? { timestamp: evaluated.subjectDecidedAt } : {}),
       ...(result.subject_event_id ? { subject_event_id: result.subject_event_id } : {}),
       ...(result.subject_rule_id ? { subject_rule_id: result.subject_rule_id } : {}),
+      ...(result.approval_rule_id ? { approval_rule_id: result.approval_rule_id } : {}),
       ...(result.session_rule_id ? { session_rule_id: result.session_rule_id } : {}),
       ...(result.resume_token ? { resume_token: result.resume_token } : {})
     }],

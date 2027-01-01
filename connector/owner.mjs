@@ -30,7 +30,8 @@ export async function openSession(agent, owner, task) {
     envelope_id: randomUUID(), session_id, declared_by: owner.role, declared_at: new Date().toISOString(),
     task_ref: reference,
     authorized: { capabilities: task.allowed_tools, sources: owner.sources, endpoints: owner.endpoints,
-      egress_tier_ceiling: owner.egress_tier, autonomy_tier_ceiling: owner.autonomy_tier },
+      egress_tier_ceiling: owner.egress_tier, autonomy_tier_ceiling: owner.autonomy_tier,
+      ...(Object.hasOwn(task, "targets") ? { targets: task.targets } : {}) },
     limits: { max_actions: task.action_limit, expires_at: task.expiry }
   };
   const reply = await gatewayClient({ ...agent, session_id })("boundary/session.start", { intent_envelope: envelope },

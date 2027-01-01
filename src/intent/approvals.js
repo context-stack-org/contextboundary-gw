@@ -11,7 +11,7 @@ const sameRules = (a, b) => canonicalize(a) === canonicalize(b);
 const sameCall = (a, b) => a.agent_id === b.agent_id && a.action_hash === b.action_hash;
 const previous = async txn => [...(await txn.list({ prefix })).values()];
 const current = (row, hash, matches) => row.policy_hash === hash && eligible(matches) && sameRules(row.rules, matchedIds(matches));
-const reviewable = (row, hash, matchesFor) => row.reasons ? row.policy_hash === hash : current(row, hash, matchesFor(row.tool));
+const reviewable = (row, hash, matchesFor) => row.reasons || row.step_rules ? row.policy_hash === hash : current(row, hash, matchesFor(row.tool));
 
 export async function approvalFor(txn, context, action, evaluated, env, policy) {
   const { session_id, agent_id, policy_hash } = context;
@@ -41,7 +41,7 @@ export async function recordHold(txn, request, receipt, hash, matchesFor) {
   const rows = await previous(txn);
   const open = rows.filter(row => !row.statement && reviewable(row, hash, matchesFor));
   const existing = open.find(row => sameCall(row, request) && row.session_id === request.session_id
-    && (!row.reasons && !request.reasons || sameRules(row.rules, request.rules)));
+    && (!row.reasons && !request.reasons && !row.step_rules && !request.step_rules || sameRules(row.rules, request.rules)));
   const row = existing ?? (open.length < 10 ? {
     ...request, request_id: crypto.randomUUID(), held_time: new Date().toISOString()
   } : null);

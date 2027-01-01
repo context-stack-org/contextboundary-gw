@@ -4,7 +4,7 @@ const fallback = "The gateway did not allow the request. Give the displayed code
 const invalidSessionCodes = [
   "identity_unbound", "invalid_envelope", "session_id_mismatch", "invalid_declared_at", "declared_by_agent",
   "declared_by_not_accountable_owner", "invalid_authorized_set", "invalid_autonomy_tier",
-  "autonomy_tier_ceiling_exceeds_agent", "invalid_egress_tier_ceiling", "invalid_limits",
+  "autonomy_tier_ceiling_exceeds_agent", "invalid_egress_tier_ceiling", "invalid_limits", "invalid_targets",
   "invalid_drift_review_threshold", "invalid_amendment_policy", "envelope_hash_mismatch"
 ];
 const checkTarget = "The call may have run. Check the target system before trying again.";
@@ -36,6 +36,9 @@ export const reasons = Object.freeze({
   subject_sequence: "The gateway stopped the call because an earlier action on the same subject makes it risky. Ask your support lead to check the request.",
   subject_unreadable: "The gateway could not tell which subject this call is about. Ask your support lead to check the request.",
   subject_record_unavailable: "The gateway could not check earlier actions on the subject. Try again later or ask your support lead.",
+  off_card_target: "The policy held this call for approval.",
+  new_target: "The policy held this call for approval.",
+  step_approval: "The policy held this call for approval.",
   tier_escalation: "The gateway held this call because it needs higher authority. Ask the approver to review it.",
   insufficient_tier: "The gateway denied this call because the agent lacks the required authority. Ask the session owner to check access.",
   untrusted_source: "The gateway denied this call because the tool's source is untrusted. Ask the session owner for an approved source.",

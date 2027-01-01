@@ -6,7 +6,9 @@
 
 **It can also connect steps across agents.** If one agent resets a user's password and another agent, in another session, later wants to change that user's sign-in phone, the second step waits until a person approves that exact request. This is called a [subject rule](#subject-rules-across-sessions).
 
-**Current version: v2.5.0** (28 Dec 2026). Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases/tag/v2.5.0) · [Docs](https://context-stack.org/docs/) · [All 131 tests](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
+**Current version: v2.6.0** (1 Jan 2027). Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases/tag/v2.6.0) · [Docs](https://context-stack.org/docs/) · [131 legacy conformance scenarios](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
+
+**A person can also approve a marked step or a new target.** Give the job card an explicit target list to stop calls to other targets. The review shows what the call does, who it affects, and why it was held. See [Step approvals and job card targets](#step-approvals-and-job-card-targets).
 
 Technical summary: compiled OPA policy for tool discovery, calls and outbound data, signed agent identity, signed approvals, session rules, subject rules, and hash-chained receipts.
 
@@ -68,6 +70,7 @@ export TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY='local-owner-bootstrap-value'
 npm run test:conformance
 npm run test:approvals
 npm run test:subject-rules
+npm run test:step-approvals
 npm run test:interception
 npm run test:receipts
 npm run test:intent-envelope
@@ -89,6 +92,7 @@ $env:TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY = 'local-owner-bootstrap-value'
 npm run test:conformance
 npm run test:approvals
 npm run test:subject-rules
+npm run test:step-approvals
 npm run test:interception
 npm run test:receipts
 npm run test:intent-envelope
@@ -104,6 +108,7 @@ npm run test:server-discover
 | --- | --- | --- |
 | `test:conformance` | 65 P-STRICT scenarios and 18 optional P-SESSION sequence scenarios | Two isolated local Workers |
 | `test:session-rules` | P-SESSION sequence scenarios alone | Local Worker |
+| `test:step-approvals` | Step approval, card targets, remembered targets, review, audit and replay | Local Worker and local spy upstream |
 | `test:interception` | 93 assertions for discovery, invocation, response interception and router closure | Local Worker and local spy upstream |
 | `test:receipts` | 10 assertions for chained receipts and public-key verification | Node-only |
 | `test:intent-envelope` | 28 assertions for frozen declared-intent envelopes | Local Worker |
@@ -204,6 +209,27 @@ When the connector reports a request number, use `node connector/approver.mjs re
 The offline verifier needs the approvers' trusted public keys as `approver_keys`, keyed by role, alongside `gateway_keys` and `agent_keys`. An approved call with an unknown outcome may have run. Check the target system before sending again.
 
 One Windows user can hold every key, so the separation on one laptop is limited. Records show which key signed a decision and the role assigned to that key. The session opener can also hold the approver role. A short, guessable argument can be inferred from its action hash, so exports are not anonymous. Legacy deferrals still store their arguments, including after resumption. Changes to exported evidence can be detected.
+
+## Step approvals and job card targets
+
+Run `npm run demo:step-approvals` to see a local password reset, a sign-in phone change and administrator rights held for approval, and mail checks for new, known and off-card targets. The demo uses fake tools and a throwaway approver that signs a local fixture decision. No live tool is called. Run `npm run test:step-guards` to verify that the tests detect isolated removal of the new checks.
+
+Add an optional `approval_rules` block to the policy. `always` asks on every otherwise permitted call. `new_target` asks the first time a tool addresses a target for an accountable role. `off_card_target` asks when the target is outside the list for that tool. An off-card target without its own rule is denied, even when the envelope requires approval to amend scope. A held call that needs deferral or transformation does not get an approval request. Send it as a new call once it is complete.
+
+In the owner task JSON, the optional `targets` object maps a tool in `allowed_tools` to a declared subject and a nonempty `values` array. The subject supplies the path into signed arguments and matches any subject that the policy already uses for that tool. To enforce target lists without approval rules, declare the relevant `subjects` and set `approval_rules: []` in the policy. For example:
+
+```json
+"targets": {
+  "send-first-mail": {
+    "subject": "recipient",
+    "values": ["support@example.invalid"]
+  }
+}
+```
+
+Use `BOUNDARY_SUBJECT_KEY` for target identifiers and retention. The session stores keyed target identifiers and exposes only the card commitment in receipts. Deferred target arguments are encrypted at rest. The approval client shows the original target after verifying the full call hash and marks non-ASCII code points. Keep local approval request files private.
+
+Only a used approval that names the matching `new_target` rule makes its target known. The default interval is 90 days, configurable from 1 to 365. Knowledge is shared by agents with the same accountable role for that tool and target, with any content. Use `always` when every call needs its own approval. If a known-target write fails after approval is spent, the gateway withholds the call. The target comparison covers only the declared path and any configured absence checks. A recipient in another field, in the text or behind a link is outside the comparison. Short values can be guessed from a public action hash given enough supporting information. The target feature makes no claim of preventing fraud or data leaks.
 
 ## Subject rules across sessions
 

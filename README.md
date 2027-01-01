@@ -6,7 +6,7 @@
 
 **It can also connect steps across agents.** If one agent resets a user's password and another agent, in another session, later wants to change that user's sign-in phone, the second step waits until a person approves that exact request. This is called a [subject rule](#subject-rules-across-sessions).
 
-**Current version: v2.6.0** (under review). Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases/tag/v2.5.0) · [Docs](https://context-stack.org/docs/) · [All 131 tests](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
+**Current version: v2.6.0** (under review). Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases/tag/v2.5.0) · [Docs](https://context-stack.org/docs/) · [131 legacy conformance scenarios](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
 
 **A person can also approve a marked step or a new target.** Give the job card an explicit target list to stop calls to other targets. The review shows what the call does, who it affects, and why it was held. See [Step approvals and job card targets](#step-approvals-and-job-card-targets).
 
@@ -216,7 +216,7 @@ Run `npm run demo:step-approvals` to see a local password reset, a sign-in phone
 
 Add an optional `approval_rules` block to the policy. `always` asks on every otherwise permitted call. `new_target` asks the first time a tool addresses a target for an accountable role. `off_card_target` asks when the target is outside the list for that tool. An off-card target without its own rule is denied, even when the envelope requires approval to amend scope. A held call that needs deferral or transformation does not get an approval request. Send it as a new call once it is complete.
 
-In the owner task JSON, the optional `targets` object maps a tool in `allowed_tools` to a declared subject and a nonempty `values` array. The subject supplies the path into signed arguments and matches any subject that the policy already uses for that tool. For example:
+In the owner task JSON, the optional `targets` object maps a tool in `allowed_tools` to a declared subject and a nonempty `values` array. The subject supplies the path into signed arguments and matches any subject that the policy already uses for that tool. To enforce target lists without approval rules, declare the relevant `subjects` and set `approval_rules: []` in the policy. For example:
 
 ```json
 "targets": {

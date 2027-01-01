@@ -65,7 +65,7 @@ function formatStepReview(review, local, key, priorReasons, earlier) {
   }).join("");
   const label = target ? line(target.label) : "target";
   const statusText = status?.kind === "new"
-    ? "New. Nobody has approved this " + label + " for this tool in the last " + status.days + (status.days === 1 ? " day." : " days.")
+    ? "New. Nobody has approved this " + label + " for this tool in the last " + (status.days === 1 ? "day." : status.days + " days.")
     : status?.kind === "known" ? "Known. Last approved on " + localTime(status.date).split(" ")[0] + "."
       : status?.kind === "off_card" ? "Not on the job card." : undefined;
   const details = { request_id: review.request_id, agent_id: review.agent_id, task_ref: review.task_ref,
@@ -79,11 +79,12 @@ function formatStepReview(review, local, key, priorReasons, earlier) {
   };
   return [
     "What: " + line(review.tool) + (description ? " (" + line(description) + ")" : ""),
-    "For whom: " + (marked === undefined ? "No target is available to display." : label + " " + line(marked)),
+    "For whom: " + (!target ? "This tool has no declared target. Read the content below."
+      : marked === undefined ? "No target is available to display." : label + " " + line(marked)),
     ...(statusText ? [statusText] : []),
-    "Why it was held",
+    "Why it was held:",
     ...priorReasons,
-    ...(review.step_rules ?? []).map(rule => line(rule.id) + ". " + byReason[rule.reason]),
+    ...(review.step_rules ?? []).map(rule => byReason[rule.reason] + " Rule: " + line(rule.id) + "."),
     "Time left to decide: " + Math.floor(seconds / 60) + " min " + seconds % 60 + " sec",
     "Actions left on the card: " + review.actions_left,
     ...earlier,

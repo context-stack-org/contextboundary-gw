@@ -156,7 +156,11 @@ try {
     const ready = { ready: true, body: "test fixture" };
     const held = await send(session, mail, ready);
     assert.equal(held.reason, "step_approval");
-    assert.deepEqual((await approve(session, held, mail, ready)).rules, ["ask-for-mail"]);
+    assert.deepEqual((await approve(session, held, mail, ready, text => {
+      assert.match(text, /^For whom: This tool has no declared target\. Read the content below\.$/m);
+      assert.match(text, /^Why it was held:$/m);
+      assert.match(text, /^The policy requires approval every time this tool is used\. Rule: ask-for-mail\.$/m);
+    })).rules, ["ask-for-mail"]);
     assert.equal((await send(session, mail, { ...ready, body: "different content" })).decision, "step_up");
     assert.equal(counts.get(mail), 0);
     await send(session, mail, ready);
@@ -171,7 +175,9 @@ try {
     const device = { user: "fixture-account" };
     const both = await send(mixed, mfa, device);
     assert.equal(both.reason, "session_sequence");
-    assert.deepEqual((await approve(mixed, both, mfa, device)).rules, ["account-takeover", "same-account-change", "ask-for-mfa"]);
+    assert.deepEqual((await approve(mixed, both, mfa, device, text => {
+      assert.match(text, /^The policy requires approval every time this tool is used\. Rule: ask-for-mfa\.$/m);
+    })).rules, ["account-takeover", "same-account-change", "ask-for-mfa"]);
     await send(mixed, mfa, device);
     assert.equal(counts.get(mfa), 1);
     const denied = await newSession();
@@ -324,7 +330,7 @@ try {
     let reviewText;
     const combined = await approve(amended, mixedHold, firstMail, offCard, text => { reviewText = text; });
     assert.deepEqual(combined.rules, ["mail-after-suppression", "first-address", "off-card-address"]);
-    for (const line of ["What: ", "For whom: ", "Not on the job card.", "Why it was held", "Time left to decide:",
+    for (const line of ["What: ", "For whom: ", "Not on the job card.", "Why it was held:", "Time left to decide:",
       "Actions left on the card:", "Content of the call. The agent wrote it.", "Technical details"]) assert.ok(reviewText.includes(line));
     assert.ok(reviewText.indexOf("For whom:") < reviewText.indexOf("Why it was held"));
     assert.ok(reviewText.indexOf("Content of the call.") < reviewText.indexOf("Technical details"));
@@ -348,7 +354,9 @@ try {
     const otherHeld = await send(other, otherMail, lookalike);
     const initial = await approve(other, otherHeld, otherMail, lookalike, text => {
       assert.match(text, /café \[U\+00E9\]@example\.invalid/);
-      assert.match(text, /New\. Nobody has approved this mail address/);
+      assert.match(text, /^New\. Nobody has approved this mail address for this tool in the last day\.$/m);
+      assert.match(text, /^The policy requires approval for a new target\. Rule: first-address\.$/m);
+      assert.match(text, /^The policy requires approval every time this tool is used\. Rule: ask-for-other-mail\.$/m);
     });
     assert.deepEqual(initial.rules, ["first-address", "ask-for-other-mail"]);
     await send(other, otherMail, lookalike);

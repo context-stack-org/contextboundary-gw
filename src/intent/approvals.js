@@ -14,7 +14,7 @@ const current = (row, hash, matches) => row.policy_hash === hash && eligible(mat
 const reviewable = (row, hash, matchesFor) => row.reasons || row.step_rules ? row.policy_hash === hash : current(row, hash, matchesFor(row.tool));
 
 export async function approvalFor(txn, context, action, evaluated, env, policy) {
-  const { session_id, agent_id, policy_hash } = context;
+  const { session_id, agent_id, policy_hash, admissionTicket } = context;
   const { action_hash } = await actionCommitment(action);
   const rows = (await previous(txn)).filter(row => sameCall(row, { agent_id, action_hash }));
   const declined = rows.find(row => row.statement?.decision === "decline");
@@ -23,7 +23,7 @@ export async function approvalFor(txn, context, action, evaluated, env, policy) 
   for (const row of rows) {
     const statement = row.statement;
     if (statement?.decision !== "approve" || row.used || row.session_id !== session_id
-      || !current(row, policy_hash, evaluated.matches)) continue;
+      || row.closed_by_stop || !current(row, policy_hash, evaluated.matches)) continue;
     const approver = keyForGateway(env, policy, row.role, statement.key_id);
     if (!await verifyStatement(statement, approver)) continue;
     const now = Date.now();
@@ -31,6 +31,7 @@ export async function approvalFor(txn, context, action, evaluated, env, policy) 
     const decidedAt = evaluated.subjectDecidedAt ? Date.parse(evaluated.subjectDecidedAt) : now;
     // The recorded approval establishes order. The approver clock may differ.
     if (evaluated.subjectDecidedAt && decidedAt >= Date.parse(statement.end_time)) continue;
+    if (admissionTicket) row.admission_ticket = admissionTicket;
     await txn.put(key(row.request_id), { ...row, used: true });
     return { approval: statement, approvalDecidedAt: new Date(decidedAt).toISOString() };
   }
@@ -73,14 +74,16 @@ export async function approverAccess(txn, statement, sessionId, receivedAt, env,
   if (statement.purpose === APPROVAL_READ) {
     const entries = [...(await txn.list({ prefix: "proof:entry:" })).values()];
     const outcomes = new Map(entries.filter(entry => entry.kind === "outcome").map(entry => [entry.authorisation_index, entry.receipt.events.at(-2)]));
-    const earlier_calls = entries.filter(entry => entry.kind === "authorisation"
+    const unsent = new Set(entries.filter(entry => entry.kind === "not-dispatched").map(entry => entry.authorisation_index));
+    const earlier_calls = entries.filter(entry => entry.kind === "authorisation" && !unsent.has(entry.index)
       && entry.receipt.events[1].agent_id === row.agent_id
       && entry.receipt.events[1].action.action_hash === row.action_hash)
       .map(entry => {
         const outcome = outcomes.get(entry.index);
         return { index: entry.index, time: entry.receipt.events[1].timestamp, outcome: outcome ? { decision: outcome.decision, reason: outcome.reason } : "authorised, outcome unknown" };
       });
-    return { ...row, task_ref: state?.envelope?.task_ref, actions_left, session_end: end, earlier_calls, gateway_time: new Date(now).toISOString(),
+    const { admission_ticket, ...visible } = row;
+    return { ...visible, task_ref: state?.envelope?.task_ref, actions_left, session_end: end, earlier_calls, gateway_time: new Date(now).toISOString(),
       status: row.statement ? row.used ? "used" : row.statement.decision : !usable ? "session_ended" : upToDate ? "waiting" : "outdated" };
   }
   if (statement.purpose !== APPROVAL_DECIDE || !boundTo(statement, row) || !["approve", "decline"].includes(statement.decision))

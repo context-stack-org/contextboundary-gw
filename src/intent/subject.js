@@ -22,6 +22,10 @@ export class IntentSubject extends DurableObject {
     await this.ledger.expire();
   }
 
+  async commitLearn(eventId) {
+    return this.ledger.commitLearn(eventId);
+  }
+
   async decide({ sessionId, parameters, resume, subject, sessionTag, identityTag, capability }) {
     const session = this.env.INTENT_SESSIONS.getByName(sessionId);
     const decide = context => resume ? session.resume(context) : session.decide(context);
@@ -31,7 +35,7 @@ export class IntentSubject extends DurableObject {
       const knownTag = subject.knownWindowMs ? await hmacSha256Hex(this.env.BOUNDARY_SUBJECT_KEY,
         canonicalize(["known", capability, role])) : undefined;
       const outcome = await this.ledger.decide({ windowMs: subject.windowMs, capability, sessionTag, identityTag,
-        knownTag, knownWindowMs: subject.knownWindowMs },
+        knownTag, knownWindowMs: subject.knownWindowMs, deferLearning: parameters.deferLearning },
         async reservation => {
           started = true;
           const response = await decide({ ...parameters, subject: {
@@ -43,7 +47,8 @@ export class IntentSubject extends DurableObject {
           return { decision: response.result?.decision, approval, response,
             learnedAt: teachesTarget ? Date.parse(approval.time) : undefined };
         });
-      return outcome.subjectWriteFailed ? outcome : outcome.response;
+      return outcome.subjectWriteFailed ? outcome : outcome.pendingLearn
+        ? { ...outcome.response, pendingLearn: outcome.pendingLearn } : outcome.response;
     } catch {
       if (started) return { subjectWriteFailed: true };
       return decide({ ...parameters, subject: { reason: "subject_record_unavailable", label: subject.label } });
@@ -72,10 +77,11 @@ export async function coordinateSubject(env, sessionId, parameters, action, orig
     reason: "subject_record_unavailable", label: subject.label
   } });
   try {
-    return await env.INTENT_SUBJECTS.getByName(key).decide({
+    const outcome = await env.INTENT_SUBJECTS.getByName(key).decide({
       sessionId, parameters, resume, subject, sessionTag: keys.sessionTag,
       identityTag: keys.identityTag, capability: action.capability
     });
+    return outcome?.pendingLearn ? { ...outcome, pendingLearn: { key, eventId: outcome.pendingLearn } } : outcome;
   } catch {
     // The remote decision may already have been recorded. Do not try again.
     return { subjectWriteFailed: true };

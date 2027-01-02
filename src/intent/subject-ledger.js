@@ -1,5 +1,6 @@
 const recordPrefix = "subject:";
 const knownPrefix = "known:";
+const pendingLearnPrefix = "pending-learn:";
 const knownRecheckMs = 43_200_000;
 
 export function subjectMatches(rule, previous, current) {
@@ -72,8 +73,14 @@ export class SubjectLedger {
             if (knownKey && result.decision === "allow" && Number.isFinite(result.learnedAt)) {
               const approvedAt = Math.max(lastApprovedAt ?? -Infinity, result.learnedAt);
               const expiresAt = approvedAt + input.knownWindowMs + 1;
-              await txn.put(knownKey, { approvedAt, capability: input.capability });
-              const nextCheck = Math.min(expiresAt, this.now() + knownRecheckMs);
+              const pending = this.now() + 900_000;
+              if (input.deferLearning) {
+                await txn.put(pendingLearnPrefix + eventId, { knownKey, approvedAt, capability: input.capability,
+                  expiresAt, pending });
+              } else {
+                await txn.put(knownKey, { approvedAt, capability: input.capability });
+              }
+              const nextCheck = Math.min(expiresAt, input.deferLearning ? pending : this.now() + knownRecheckMs);
               const alarm = await txn.getAlarm();
               if (alarm === null || nextCheck < alarm) await txn.setAlarm(nextCheck);
             }
@@ -91,22 +98,40 @@ export class SubjectLedger {
             approvalDecidedAt: result.response?.approvalDecidedAt } : {}) };
       }
 
-      return result;
+      return input.deferLearning && knownKey && result.decision === "allow" && Number.isFinite(result.learnedAt)
+        ? { ...result, pendingLearn: eventId } : result;
     } finally {
       current.resolve();
     }
   }
 
+  async commitLearn(eventId) {
+    const key = pendingLearnPrefix + eventId;
+    await this.storage.transaction(async txn => {
+      const row = await txn.get(key);
+      if (!row || row.expiresAt <= this.now() || row.pending <= this.now()) return;
+      const known = await txn.get(row.knownKey);
+      if (!known || known.approvedAt < row.approvedAt) {
+        await txn.put(row.knownKey, { approvedAt: row.approvedAt, capability: row.capability });
+      }
+      await txn.delete(key);
+      const next = Math.min(row.expiresAt, this.now() + knownRecheckMs);
+      const alarm = await txn.getAlarm();
+      if (alarm === null || next < alarm) await txn.setAlarm(next);
+    });
+  }
+
   async expire() {
     const now = this.now();
     await this.storage.transaction(async txn => {
-      const rows = [...(await txn.list({ prefix: recordPrefix })), ...(await txn.list({ prefix: knownPrefix }))];
+      const rows = [...(await txn.list({ prefix: recordPrefix })), ...(await txn.list({ prefix: knownPrefix })), ...(await txn.list({ prefix: pendingLearnPrefix }))];
       const expired = [];
       let next = Infinity;
       for (const [key, row] of rows) {
         const window = this.knownWindows.get(row.capability);
         const known = key.startsWith(knownPrefix);
-        const expiry = known ? (window ? row.approvedAt + window + 1 : now) : row.expiresAt;
+        const expiry = known ? (window ? row.approvedAt + window + 1 : now)
+          : key.startsWith(pendingLearnPrefix) ? Math.min(row.expiresAt, row.pending) : row.expiresAt;
         if (expiry <= now) expired.push(key);
         else next = Math.min(next, expiry, known ? now + knownRecheckMs : Infinity);
       }

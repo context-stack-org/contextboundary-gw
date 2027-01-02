@@ -20,6 +20,15 @@ Code in this repository is in scope. Report vulnerabilities in third-party depen
 
 contextboundary-gw is a security-relevant component whose policy decisions are enforcement decisions. It is a self-hosted reference implementation, not a hosted service, and independent conformance review has not been undertaken.
 
+## Emergency stop limits
+
+- The stop applies only to work that goes through this gateway.
+- A call already sent can still finish.
+- The stop is off until you configure and enable it.
+- Testing used one computer and up to 200 concurrent calls, with cloud behaviour and larger agent populations still untested.
+- With the stop enabled, forwarding a tool call requires the installation’s shared coordinator, and an unavailable coordinator blocks forwarding.
+- An admission lasts five seconds, and a call is refused if the checks before dispatch outlast the admission.
+
 ## Fixed vulnerabilities
 
 ### R4 egress ceiling read from the request (fixed in v1.2.0)

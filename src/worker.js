@@ -23,7 +23,7 @@ export { IntentSession } from "./intent/session.js";
 
 const DEFAULT_UPSTREAM_MCP_URL = "https://mcp.context-stack.org/mcp";
 const SUPPORTED_MCP_VERSIONS = ["2026-07-28"];
-const GATEWAY_SERVER_INFO = { name: "contextboundary-gw", version: "2.6.0" };
+const GATEWAY_SERVER_INFO = { name: "contextboundary-gw", version: "2.7.0" };
 const ADMISSION_HANDOFF = Symbol("stopAdmissionHandoff");
 const ADMISSION_TICKET = Symbol("stopAdmissionTicket");
 class ExpiredStopTicket extends Error {}

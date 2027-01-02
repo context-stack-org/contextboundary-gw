@@ -135,7 +135,7 @@ try {
   const afterBudget=await call(gateway,"agent:run-l1","tools/call",{name:nextAction.capability,arguments:nextAction.payload},lastBudget.sessionId,await signedHeaders(r6,{sessionId:lastBudget.sessionId,seq:2,action:nextAction}));
   assert.equal(afterBudget.result.reason,"envelope_violation:budget");
   assert.equal(calls.length,beforeBudget,"spent budget prevents the next invocation");
-  const envelopeBlocked=await responseFixture("envelope-ceiling",{egressCeiling:"I"});
+  const envelopeBlocked=await responseFixture("envelope-ceiling",{egressCeiling:"III"});
   assert.equal(envelopeBlocked.body.result.decision,"deny");
   assert.equal(envelopeBlocked.body.result.reason,"envelope_violation:egress");
   assert.equal(envelopeBlocked.raw.includes("reached_upstream"),false);
@@ -248,7 +248,7 @@ async function call(gateway, identity, method, params, sessionId, authHeaders = 
   return response.json();
 }
 
-async function startSession(gateway, sessionId, {maxActions=10,egressCeiling="III"}={}) {
+async function startSession(gateway, sessionId, {maxActions=10,egressCeiling="I"}={}) {
   const envelope = { envelope_id: `env-${sessionId}`, session_id: sessionId, declared_by: "role:run-lead-apac", declared_at: new Date().toISOString(), task_ref: "INTERCEPTION", authorized: { capabilities: ["triage-alert", "apply-change", "read-secrets"], sources: ["mcp:self", "mcp:vendor"], endpoints: ["primary"], egress_tier_ceiling: egressCeiling, autonomy_tier_ceiling: "T1" }, limits: { max_actions: maxActions, expires_at: new Date(Date.now() + 300_000).toISOString() } };
   const response = await call(gateway, "agent:run-l1", "boundary/session.start", { intent_envelope: envelope }, sessionId, { ...await signedHeaders(r6, { sessionId, seq: 0, action: { type: "session.start" } }), "boundary-owner-proof": await ownerProof(ownerBootstrapKey, envelope) });
   assert.equal(response.result.decision, "allow", "session start must be allowed");

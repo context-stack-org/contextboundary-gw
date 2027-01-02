@@ -26,10 +26,19 @@ contextboundary-gw is a security-relevant component whose policy decisions are e
 - A call already sent can still finish.
 - The stop is off until you configure and enable it.
 - Testing used one computer and up to 200 concurrent calls, with cloud behaviour and larger agent populations still untested.
-- With the stop enabled, forwarding a tool call requires the installation’s shared coordinator, and an unavailable coordinator blocks forwarding.
+- With the stop enabled, all governed gateway work requires the installation’s shared coordinator. The gateway refuses governed work when that coordinator is unavailable.
 - An admission lasts five seconds, and a call is refused if the checks before dispatch outlast the admission.
 
 ## Fixed vulnerabilities
+
+### Task egress ceiling compared in the wrong direction (unreleased fix)
+
+- **Affected:** v1.1.0 through v2.6.0 for explicit egress evaluations, v2.0.0 through v2.6.0 for tool responses, and the v2.7.0 candidate before this fix.
+- **Issue:** The task treated its ceiling as a minimum protection level. It could allow data more protected than the job card allowed and withhold less-protected data.
+- **Scope:** R4 still made its own policy decision before the task check. The defect affected the task's additional restriction.
+- **Fix:** Both paths now allow classified data at or below the task ceiling after R4 permits it.
+- **Regression test:** The intent-envelope suite checks all nine tier pairs for explicit egress and tool responses.
+- **Action:** Until the fix is available, enforce the intended upper limit through the identity's policy-bound endpoint and review that policy before relying on the task ceiling.
 
 ### R4 egress ceiling read from the request (fixed in v1.2.0)
 

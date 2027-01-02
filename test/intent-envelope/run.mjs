@@ -70,7 +70,7 @@ try {
   await assertViolation(target, "endpoint", envelope("env-endpoint", "env-endpoint", { endpoints: ["primary"] }), {
     type: "egress", capability: "triage-alert", endpoint: "secondary", crossing_egress_tier: "II", payload_egress_tier: "II", payload: {}
   });
-  await assertViolation(target, "egress", envelope("env-egress", "env-egress", { egress_tier_ceiling: "I" }), {
+  await assertViolation(target, "egress", envelope("env-egress", "env-egress", { egress_tier_ceiling: "III" }), {
     type: "egress", capability: "triage-alert", endpoint: "primary", crossing_egress_tier: "II", payload_egress_tier: "II", payload: {}
   });
 

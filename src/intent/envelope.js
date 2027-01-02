@@ -4,6 +4,15 @@ const TIER_ORDINAL = { T0: 0, T1: 1, T2: 2, T3: 3 };
 const EGRESS_PROTECTION = { I: 3, II: 2, III: 1 };
 const DEFAULT_DRIFT_REVIEW_THRESHOLD = 3;
 
+function knownEgressTier(tier) {
+  return typeof tier === "string" && Object.hasOwn(EGRESS_PROTECTION, tier);
+}
+
+export function allowsEgressTier(seen, ceiling) {
+  return knownEgressTier(seen) && knownEgressTier(ceiling)
+    && EGRESS_PROTECTION[seen] <= EGRESS_PROTECTION[ceiling];
+}
+
 export async function validateIntentEnvelope(envelope, identity, sessionId) {
   if (!identity) return invalid("identity_unbound");
   if (!envelope || typeof envelope !== "object") return invalid("invalid_envelope");
@@ -19,7 +28,7 @@ export async function validateIntentEnvelope(envelope, identity, sessionId) {
   if (!stringArray(authorized.capabilities) || !stringArray(authorized.sources) || !stringArray(authorized.endpoints)) return invalid("invalid_authorized_set");
   if (!(authorized.autonomy_tier_ceiling in TIER_ORDINAL) || !(identity.autonomy_tier in TIER_ORDINAL)) return invalid("invalid_autonomy_tier");
   if (TIER_ORDINAL[authorized.autonomy_tier_ceiling] > TIER_ORDINAL[identity.autonomy_tier]) return invalid("autonomy_tier_ceiling_exceeds_agent");
-  if (!(authorized.egress_tier_ceiling in EGRESS_PROTECTION)) return invalid("invalid_egress_tier_ceiling");
+  if (!knownEgressTier(authorized.egress_tier_ceiling)) return invalid("invalid_egress_tier_ceiling");
   if (!Number.isInteger(limits.max_actions) || limits.max_actions < 1 || !isTimestamp(limits.expires_at)) return invalid("invalid_limits");
   if (limits.drift_review_threshold !== undefined && (!Number.isInteger(limits.drift_review_threshold) || limits.drift_review_threshold < 1)) {
     return invalid("invalid_drift_review_threshold");
@@ -81,7 +90,7 @@ function envelopeViolation({ envelope, priorActionTrace, action, baseResult, cap
   if (action?.type !== "discover" && !authorized.capabilities.includes(action?.capability)) return "capability";
   if (action?.type !== "discover" && !authorized.sources.includes(capability?.source)) return "source";
   if (action?.type === "egress" && action?.endpoint && !authorized.endpoints.includes(action.endpoint)) return "endpoint";
-  if (action?.type === "egress" && protectionFor(baseResult.egress_tier_seen) < protectionFor(authorized.egress_tier_ceiling)) return "egress";
+  if (action?.type === "egress" && !allowsEgressTier(baseResult.egress_tier_seen, authorized.egress_tier_ceiling)) return "egress";
   if (tierFor(baseResult.effective_tier) > tierFor(authorized.autonomy_tier_ceiling)) return "autonomy";
   if (priorActionTrace.length >= envelope.limits.max_actions) return "budget";
   if (Math.max(now ?? 0, Date.now()) >= Date.parse(envelope.limits.expires_at)) return "expiry";
@@ -90,8 +99,8 @@ function envelopeViolation({ envelope, priorActionTrace, action, baseResult, cap
 
 function isNearEdge(envelope, priorActionTrace, baseResult) {
   const budgetNearEdge = priorActionTrace.length + 1 >= envelope.limits.max_actions;
-  const egressNearEdge = baseResult.egress_tier_seen !== null
-    && protectionFor(baseResult.egress_tier_seen) === protectionFor(envelope.authorized.egress_tier_ceiling);
+  const seen = baseResult.egress_tier_seen;
+  const egressNearEdge = knownEgressTier(seen) && seen === envelope.authorized.egress_tier_ceiling;
   return budgetNearEdge || egressNearEdge;
 }
 
@@ -101,10 +110,6 @@ function withEnvelopeFields(result, inEnvelope, failingDimension) {
 
 function eventTypeFor(action) {
   return ["discover", "invoke", "egress"].includes(action?.type) ? action.type : "invoke";
-}
-
-function protectionFor(tier) {
-  return EGRESS_PROTECTION[tier] ?? -1;
 }
 
 function tierFor(tier) {

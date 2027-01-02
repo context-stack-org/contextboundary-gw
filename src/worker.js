@@ -9,6 +9,7 @@ import { explain } from "./reasons.js";
 import policyData from "./policy/generated/data.json";
 import { createSealedReceipt, policyArtifactHash } from "./audit/receipts.js";
 import { canonicalize, hashIntentEnvelope, hmacSha256Hex, sha256Hex } from "./intent/canonical.js";
+import { allowsEgressTier } from "./intent/envelope.js";
 import { gatewayKeyMaterial } from "./identity/gateway-key.js";
 import { APPROVAL_READ, APPROVAL_DECIDE, keyForGateway, verifyStatement } from "./audit/approval-proof.js";
 import { verifyAgentSignature, toBase64Url } from "./identity/signatures.js";
@@ -600,10 +601,7 @@ async function evaluateDerivedEgress(identityId, action, envelopeContext) {
     if (base.decision !== "allow")
       return { ...base, decision: "deny", in_envelope: false, envelope_failing_dimension: "base_policy" };
     const ceiling = envelope?.authorized?.egress_tier_ceiling;
-    const protection = policyData.egress_protection;
-    const permitted = typeof ceiling === "string" && Object.hasOwn(protection, ceiling)
-      && Object.hasOwn(protection, base.egress_tier_seen) && protection[base.egress_tier_seen] >= protection[ceiling];
-    if (!permitted)
+    if (!allowsEgressTier(base.egress_tier_seen, ceiling))
       return { ...base, decision: "deny", rule_id: "R3", reason: "envelope_violation:egress",
         obligations: [], obligation: null, in_envelope: false, envelope_failing_dimension: "egress" };
     return { ...base, in_envelope: true, envelope_failing_dimension: null };

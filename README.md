@@ -123,7 +123,7 @@ npm.cmd run test:stop
 | `test:step-approvals` | Step approval, card targets, remembered targets, review, audit and replay | Local Worker and local spy upstream |
 | `test:interception` | 93 assertions for discovery, invocation, response interception and router closure | Local Worker and local spy upstream |
 | `test:receipts` | 10 assertions for chained receipts and public-key verification | Node-only |
-| `test:intent-envelope` | 28 assertions for frozen declared-intent envelopes | Local Worker |
+| `test:intent-envelope` | Frozen declared-intent envelopes and the full egress ceiling matrix | Local Workers |
 | `test:r4` | MODIFY and DEFER outcomes, and action-budget regressions | Local Worker and local spy upstream |
 | `test:r6` | 17 assertions for agent signatures, rotation, replay, and public-key verification | Local Worker |
 | `test:r8` | 10 assertions for OpenTelemetry export | Node-only with a local collector |
@@ -150,14 +150,14 @@ Run `npm run test:approval-guards` to check that the approval tests notice when 
 
 ## Emergency stop
 
-An enrolled operator can stop the gateway from sending more calls for a selected reach. A call already sent can still finish.
+An enrolled operator can stop new admissions for governed work in a selected reach. Work admitted before the press can still dispatch before confirmation. A call already sent can still finish.
 
 | Reach | Work covered |
 | --- | --- |
 | Job | One job card |
 | Agent | One agent’s jobs |
 | Solution | Jobs for the agents assigned to one solution |
-| All | All jobs in this gateway installation |
+| All | All governed work in this gateway installation |
 
 To enable it, bind the stop coordinator, configure the installation and agent-to-solution map, enroll operator public keys and set `BOUNDARY_STOP_ENABLED` to `true`. Two distinct enrolled people must sign to lift a stop. See [STOP.md](STOP.md) for setup, confirmation and recovery.
 
@@ -168,6 +168,8 @@ To enable it, bind the stop coordinator, configure the installation and agent-to
 - The POST router is closed by default. Only `initialize`, `ping` and `notifications/*` pass through without policy evaluation. Other non-governed methods, including resources and prompts, are refused. Batch requests are not supported. A pass-through request is forwarded as the gateway parsed it, not as raw bytes. Other HTTP methods are refused, except `DELETE` (session termination), which is forwarded without a body. Forwarding strips boundary identity and signature headers.
 
 The gateway also handles `server/discover`, `boundary/evaluate`, `boundary/benchmark`, `boundary/session.start`, and `boundary/deferred.resume` locally.
+
+The task's `egress_tier_ceiling` is the most protected data tier that the task allows to pass. For example, a ceiling of `II` allows data classified as `II` or `III` and holds back `I`. The task check applies to explicit egress decisions and tool responses after R4 allows the data. The policy's endpoint ceiling can further restrict either path.
 
 ## Receipts and verification
 

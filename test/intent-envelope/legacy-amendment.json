@@ -1,0 +1,227 @@
+{
+  "receipt": {
+    "version": "contextboundary-audit/v1",
+    "intent_envelope": {
+      "envelope_id": "env-step-up",
+      "session_id": "r2r3-3aa03722-cc08-4c18-94d1-f6f76a93b494-env-step-up",
+      "declared_by": "role:run-lead-apac",
+      "declared_at": "2026-07-22T00:00:00.000Z",
+      "task_ref": "INC-42137",
+      "authorized": {
+        "capabilities": [],
+        "sources": [],
+        "endpoints": [
+          "primary"
+        ],
+        "egress_tier_ceiling": "II",
+        "autonomy_tier_ceiling": "T1"
+      },
+      "limits": {
+        "max_actions": 5,
+        "expires_at": "2030-01-01T00:00:00.000Z"
+      },
+      "amendment_policy": "approval_required"
+    },
+    "events": [
+      {
+        "session_id": "r2r3-3aa03722-cc08-4c18-94d1-f6f76a93b494-env-step-up",
+        "hash_alg": "sha-256",
+        "agent_id": "agent:run-l1",
+        "accountable_owner": "role:run-lead-apac",
+        "tier_in_force": "T1",
+        "policy_hash": "2617f27ece88c0338f6fbf06967b8a19f9a373b06c9e9ceb41df46205bba73d7",
+        "timestamp": "2027-01-02T11:49:34.727Z",
+        "span_id": "fe148699-1e11-4fc4-9b7a-c571a4630729",
+        "parent_span_id": null,
+        "seq": 0,
+        "event_type": "session.start",
+        "prev_hash": "3515983e1d03bf4894f873797a7c2292597940dd0f315dd0d15329bc33589af4",
+        "action": {
+          "type": "session.start"
+        },
+        "decision": "allow",
+        "rule_id": "R1",
+        "reason": "session_opened",
+        "egress_tier_seen": null,
+        "detector_id": null,
+        "obligation": null,
+        "replay_inputs": {},
+        "envelope_hash": "250aea3542d4400d5615cf1aaaf2b5a71c585d629bb6932f4766ad8cca407593",
+        "declared_by": "role:run-lead-apac",
+        "expires_at": "2030-01-01T00:00:00.000Z",
+        "event_hash": "183455ac42ce407db530038ed9327d895486732f28b399482d036173ecff8dae"
+      },
+      {
+        "session_id": "r2r3-3aa03722-cc08-4c18-94d1-f6f76a93b494-env-step-up",
+        "hash_alg": "sha-256",
+        "agent_id": "agent:run-l1",
+        "accountable_owner": "role:run-lead-apac",
+        "tier_in_force": "T1",
+        "policy_hash": "2617f27ece88c0338f6fbf06967b8a19f9a373b06c9e9ceb41df46205bba73d7",
+        "timestamp": "2027-01-02T11:49:34.727Z",
+        "span_id": "5aa4e88d-4951-4a50-88fb-a004451c4503",
+        "seq": 1,
+        "event_type": "invoke",
+        "prev_hash": "183455ac42ce407db530038ed9327d895486732f28b399482d036173ecff8dae",
+        "parent_span_id": "fe148699-1e11-4fc4-9b7a-c571a4630729",
+        "action": {
+          "type": "invoke",
+          "capability": "triage-alert",
+          "action_hash": "445a8a4867e608f489ca0503aede8e08fd151b86cfc67f70f36a113c3525226f"
+        },
+        "decision": "approve",
+        "rule_id": "R3",
+        "reason": "envelope_violation:capability",
+        "egress_tier_seen": null,
+        "detector_id": null,
+        "obligation": {
+          "approval_required": true,
+          "reason": "envelope_amendment_required",
+          "failing_dimension": "capability",
+          "rule_id": "R3"
+        },
+        "replay_inputs": {
+          "crossing_egress_tier": null,
+          "payload_egress_tier": null,
+          "detector_firings": []
+        },
+        "in_envelope": false,
+        "envelope_failing_dimension": "capability",
+        "agent_sig": "pJn4NRLkh_ef1alTudmsrbOFrcUb4iLNsiNgQq2Jn6D0K-S70N5NeT5BZbgsyvPaYdyAJEDRuRU4mg4zDUnzDQ",
+        "agent_key_id": "test-agent-ed25519-v1",
+        "nonce": "91fb2f1e-f16a-4ad4-b438-8c99a72b7539",
+        "agent_timestamp": "2027-01-02T11:49:34.713Z",
+        "agent_seq": 1,
+        "event_hash": "3d92c6b8d836f1681a765b3d25c681e644c3a96adeb786b9c2d0f8662dd5991e"
+      },
+      {
+        "session_id": "r2r3-3aa03722-cc08-4c18-94d1-f6f76a93b494-env-step-up",
+        "hash_alg": "sha-256",
+        "agent_id": "agent:run-l1",
+        "accountable_owner": "role:run-lead-apac",
+        "tier_in_force": "T1",
+        "policy_hash": "2617f27ece88c0338f6fbf06967b8a19f9a373b06c9e9ceb41df46205bba73d7",
+        "timestamp": "2027-01-02T11:49:34.727Z",
+        "span_id": "2fb37c29-c0eb-4d16-9adb-b0fc961de2b3",
+        "seq": 2,
+        "event_type": "envelope.amend",
+        "prev_hash": "3d92c6b8d836f1681a765b3d25c681e644c3a96adeb786b9c2d0f8662dd5991e",
+        "parent_span_id": "fe148699-1e11-4fc4-9b7a-c571a4630729",
+        "action": {
+          "type": "envelope.amend"
+        },
+        "decision": "approve",
+        "rule_id": "R3",
+        "reason": "envelope_amendment_required",
+        "egress_tier_seen": null,
+        "detector_id": null,
+        "obligation": {
+          "approval_required": true,
+          "reason": "envelope_amendment_required",
+          "failing_dimension": "capability",
+          "rule_id": "R3"
+        },
+        "replay_inputs": {},
+        "old_envelope_hash": "250aea3542d4400d5615cf1aaaf2b5a71c585d629bb6932f4766ad8cca407593",
+        "new_envelope_hash": null,
+        "amendment_status": "approval_required",
+        "event_hash": "0614904c8da435244104d522502dcfee5ad970156a2a3a64ec910667902c4a81"
+      },
+      {
+        "session_id": "r2r3-3aa03722-cc08-4c18-94d1-f6f76a93b494-env-step-up",
+        "hash_alg": "sha-256",
+        "agent_id": "agent:run-l1",
+        "accountable_owner": "role:run-lead-apac",
+        "tier_in_force": "T1",
+        "policy_hash": "2617f27ece88c0338f6fbf06967b8a19f9a373b06c9e9ceb41df46205bba73d7",
+        "timestamp": "2027-01-02T11:49:34.727Z",
+        "span_id": "56e665a6-c949-4f99-8b4b-e9ad8a728470",
+        "seq": 3,
+        "event_type": "session.seal",
+        "prev_hash": "0614904c8da435244104d522502dcfee5ad970156a2a3a64ec910667902c4a81",
+        "parent_span_id": "fe148699-1e11-4fc4-9b7a-c571a4630729",
+        "action": {
+          "type": "session.seal"
+        },
+        "decision": "allow",
+        "rule_id": "R1",
+        "reason": "session_sealed",
+        "egress_tier_seen": null,
+        "detector_id": null,
+        "obligation": null,
+        "replay_inputs": {},
+        "event_count": 3,
+        "sealed_final_hash": "0614904c8da435244104d522502dcfee5ad970156a2a3a64ec910667902c4a81",
+        "retention": {
+          "policy": "retention-30d",
+          "expires_at": "2027-02-01T11:49:34.727Z"
+        },
+        "seal_alg": "ed25519",
+        "gateway_key_id": "test-gateway-ed25519-v1",
+        "event_hash": "ead97ac68ab0433f02d5acc175576a9d8a9997114055523a8c09eef974e7a690",
+        "seal_sig": "mXUuMqdszg4ubE0XEzYDbyvdrGVBq8zhI2ie126v53o7my5fl1pGt-YPkZ52dJrf9Znha4Vo_Cht0KW7y368Bg"
+      }
+    ]
+  },
+  "publicKeys": {
+    "agent_keys": {
+      "agent:run-l1": [
+        {
+          "key_id": "test-agent-ed25519-v1",
+          "public_jwk": {
+            "key_ops": [
+              "verify"
+            ],
+            "ext": true,
+            "alg": "Ed25519",
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "CGwbSO5Fww0YusqqcblqOmoQpnqJjZkvbjYZqycgLbo"
+          }
+        }
+      ],
+      "agent:run-l3": [
+        {
+          "key_id": "test-agent-ed25519-v1",
+          "public_jwk": {
+            "key_ops": [
+              "verify"
+            ],
+            "ext": true,
+            "alg": "Ed25519",
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "CGwbSO5Fww0YusqqcblqOmoQpnqJjZkvbjYZqycgLbo"
+          }
+        }
+      ],
+      "agent:run-l3v": [
+        {
+          "key_id": "test-agent-ed25519-v1",
+          "public_jwk": {
+            "key_ops": [
+              "verify"
+            ],
+            "ext": true,
+            "alg": "Ed25519",
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "CGwbSO5Fww0YusqqcblqOmoQpnqJjZkvbjYZqycgLbo"
+          }
+        }
+      ]
+    },
+    "gateway_keys": {
+      "test-gateway-ed25519-v1": {
+        "key_ops": [
+          "verify"
+        ],
+        "ext": true,
+        "alg": "Ed25519",
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "FL40f16w939SL_wm79ocn2U9U_T3HLW108mrLQCIHQQ"
+      }
+    }
+  }
+}

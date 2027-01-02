@@ -13,7 +13,7 @@
     "test:session-rules": "node test/conformance/session.mjs",
     "test:interception": "node test/interception/run.mjs",
     "test:receipts": "node test/receipts/run.mjs",
-    "test:intent-envelope": "node test/intent-envelope/run.mjs && node test/intent-envelope/egress.mjs",
+    "test:intent-envelope": "node test/intent-envelope/run.mjs && node test/intent-envelope/egress.mjs && node --test test/spec-repairs/run.mjs",
     "test:r6": "node test/r6/run.mjs",
     "test:r4": "node test/r4/run.mjs",
     "test:r8": "node test/r8/run.mjs",

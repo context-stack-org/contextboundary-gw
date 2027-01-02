@@ -1,3 +1,4 @@
+import { lookupName } from "../policy/catalog.js";
 import { DurableObject } from "cloudflare:workers";
 import { openDeferred, sealDeferred } from "./deferred-target.js";
 import { checkCardTarget, freezeTargets } from "./targets.js";
@@ -144,7 +145,7 @@ export class IntentSession extends DurableObject {
           && evaluated.matches.every(({ rule }) => rule.approvable === true)) {
           const role = evaluated.result.obligation.approver_role;
           let entries;
-          try { entries = JSON.parse(this.env.BOUNDARY_APPROVER_KEYS ?? "{}")[role]; } catch {}
+          try { entries = lookupName(JSON.parse(this.env.BOUNDARY_APPROVER_KEYS ?? "{}"), role); } catch {}
           if (Array.isArray(entries) && entries.some(entry => keyForGateway(this.env, policyData, role, entry?.key_id)))
             evaluated.approvalHold = {
               policy_hash, rules: evaluated.matches.map(({ rule }) => rule.id),
@@ -179,7 +180,7 @@ export class IntentSession extends DurableObject {
 
   async readDeferred({ resumeToken, identityId, condition }) {
     const records = (await this.ctx.storage.get("deferred")) ?? {};
-    let record = records[resumeToken];
+    let record = lookupName(records, resumeToken);
     if (record?.status !== "pending" || record.identity_id !== identityId) return null;
     const state = await this.ctx.storage.get("state");
     try {
@@ -197,7 +198,7 @@ export class IntentSession extends DurableObject {
       const state = await txn.get("state");
       if (!state?.envelope) return { ok: false, reason: "deferred_record_unavailable" };
       const deferred = (await txn.get("deferred")) ?? {};
-      const record = deferred[resumeToken];
+      const record = lookupName(deferred, resumeToken);
       if (record?.status !== "pending" || record.identity_id !== identityId)
         return { ok: false, reason: "deferred_record_unavailable" };
 
@@ -244,7 +245,7 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     const evaluated = evaluateIntentEnvelope({
       envelope: current.envelope, priorActionTrace: current.prior_action_trace, action: candidate,
       baseResult: await evaluateBoundary(identityId, candidate, current), capability: capabilityRecord(candidate.capability),
-      now: subject?.decidedAt
+      identity: identityRecord(identityId), now: subject?.decidedAt
     });
     if (!evaluated.result.in_envelope) return evaluated;
     const target = await checkCardTarget(current, candidate, originalAction ?? (candidate === action ? null : action),

@@ -1,3 +1,4 @@
+import { lookupName } from "../policy/catalog.js";
 import { DurableObject } from "cloudflare:workers";
 import { hmacSha256Hex, canonicalize } from "./canonical.js";
 import { knownWindow } from "./step-approval.js";
@@ -31,7 +32,7 @@ export class IntentSubject extends DurableObject {
     const decide = context => resume ? session.resume(context) : session.decide(context);
     let started = false;
     try {
-      const role = policyData.identities[parameters.identityId]?.accountable_owner;
+      const role = lookupName(policyData.identities, parameters.identityId)?.accountable_owner;
       const knownTag = subject.knownWindowMs ? await hmacSha256Hex(this.env.BOUNDARY_SUBJECT_KEY,
         canonicalize(["known", capability, role])) : undefined;
       const outcome = await this.ledger.decide({ windowMs: subject.windowMs, capability, sessionTag, identityTag,

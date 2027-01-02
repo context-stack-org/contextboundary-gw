@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
@@ -98,8 +99,11 @@ try {
   const stepUpEnvelope = envelope("env-step-up", "env-step-up", { capabilities: [], sources: [], amendment_policy: "approval_required" });
   await sessionStart(target, "env-step-up", stepUpEnvelope);
   const stepUp = await evaluate(target, "env-step-up", { type: "invoke", capability: "triage-alert", payload: {} });
-  assert.equal(stepUp.decision, "approve", "S-R3-ENV amendment policy returns deterministic step-up");
-  assert.equal(stepUp.receipt.events.some((event) => event.event_type === "envelope.amend"), true, "S-R3-ENV amendment request is receipted");
+  assert.equal(stepUp.decision, "step_up", "§3.9 amendment policy returns the canonical decision");
+  assert.equal(stepUp.receipt.events.find((event) => event.event_type === "envelope.amend")?.decision, "step_up", "§3.9 amendment audit event uses the canonical decision");
+  const legacy = JSON.parse(await readFile(new URL("./legacy-amendment.json", import.meta.url), "utf8"));
+  assert.equal(legacy.receipt.events.find((event) => event.event_type === "envelope.amend")?.decision, "approve");
+  assert.equal((await verifyReceipt(legacy.receipt, legacy.publicKeys)).valid, true, "§3.9 a previously signed amendment still verifies");
 
   const alteredEnvelope = structuredClone(inEnvelope.receipt);
   alteredEnvelope.intent_envelope.authorized.capabilities = ["apply-change"];

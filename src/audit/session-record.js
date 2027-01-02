@@ -1,3 +1,4 @@
+import { lookupName } from "../policy/catalog.js";
 import { canonicalize, hmacSha256Hex, sha256Hex } from "../intent/canonical.js";
 import { signGatewaySeal, verifyGatewaySeal } from "../identity/gateway-key.js";
 import { APPROVAL_DECIDE, approvalKey, boundTo, matchesApprovedEvent, verifyStatement } from "./approval-proof.js";
@@ -93,7 +94,7 @@ export async function verifyExport(record, keys) {
   if (!record || typeof record !== "object") return failure("Missing record.");
   const { entries, signature, ...header } = record;
   if (![VERSION, APPROVAL_VERSION].includes(header.version) || !Array.isArray(entries)) return failure("Unsupported record format.");
-  const publicKey = Object.hasOwn(keys?.gateway_keys ?? {}, header.gateway_key_id) && keys.gateway_keys[header.gateway_key_id];
+  const publicKey = lookupName(keys?.gateway_keys, header.gateway_key_id);
   if (!publicKey || !await verifyGatewaySeal(publicKey, header, signature)) return failure("Record header signature is invalid.");
   if (entries.length !== header.entry_count) return failure("Entry count differs from the signed header.");
   const unknown = new Map();

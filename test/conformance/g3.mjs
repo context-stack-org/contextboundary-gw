@@ -132,7 +132,7 @@ export async function compileVariant(change, rejects=false) {
   try {
     for(const dir of ["scripts","policy","src/policy/compile"]) await mkdir(resolve(folder,dir),{recursive:true});
     for (const filename of ["scripts/compile-policy.mjs", "policy/egress-detectors.json",
-      "src/policy/compile/boundary.rego", "src/intent/subject-policy.js"]) {
+      "src/policy/compile/boundary.rego", "src/policy/catalog.js", "src/intent/subject-policy.js"]) {
       const destination = resolve(folder, filename);
       await mkdir(dirname(destination), { recursive: true });
       await copyFile(resolve(root, filename), destination);

@@ -9,7 +9,7 @@ import { explain } from "./reasons.js";
 import policyData from "./policy/generated/data.json";
 import { createSealedReceipt, policyArtifactHash } from "./audit/receipts.js";
 import { canonicalize, hashIntentEnvelope, hmacSha256Hex, sha256Hex } from "./intent/canonical.js";
-import { allowsEgressTier } from "./intent/envelope.js";
+import { allowsEgressEndpoint, allowsEgressTier } from "./intent/envelope.js";
 import { gatewayKeyMaterial } from "./identity/gateway-key.js";
 import { APPROVAL_READ, APPROVAL_DECIDE, keyForGateway, verifyStatement } from "./audit/approval-proof.js";
 import { verifyAgentSignature, toBase64Url } from "./identity/signatures.js";
@@ -600,10 +600,13 @@ async function evaluateDerivedEgress(identityId, action, envelopeContext) {
     const base = await evaluateBoundary(identityId, candidate, envelopeContext ?? {});
     if (base.decision !== "allow")
       return { ...base, decision: "deny", in_envelope: false, envelope_failing_dimension: "base_policy" };
-    const ceiling = envelope?.authorized?.egress_tier_ceiling;
-    if (!allowsEgressTier(base.egress_tier_seen, ceiling))
-      return { ...base, decision: "deny", rule_id: "R3", reason: "envelope_violation:egress",
-        obligations: [], obligation: null, in_envelope: false, envelope_failing_dimension: "egress" };
+    const authorized = envelope?.authorized;
+    const endpoint = candidate.endpoint ?? identityRecord(identityId)?.endpoint;
+    const violation = !allowsEgressEndpoint(authorized, endpoint) ? "endpoint"
+      : !allowsEgressTier(base.egress_tier_seen, authorized.egress_tier_ceiling) ? "egress" : null;
+    if (violation)
+      return { ...base, decision: "deny", rule_id: "R3", reason: `envelope_violation:${violation}`,
+        obligations: [], obligation: null, in_envelope: false, envelope_failing_dimension: violation };
     return { ...base, in_envelope: true, envelope_failing_dimension: null };
   }
   const result = await classify(action);

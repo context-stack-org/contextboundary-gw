@@ -34,7 +34,8 @@ contextboundary-gw is a security-relevant component whose policy decisions are e
 ### Policy and task validation accepted invalid names or omitted endpoints (unreleased fix)
 
 - **Affected:** v1.1.0 through v2.6.0 for policy and task validation of explicit actions, v2.0.0 through v2.6.0 for tool-response endpoint checks and independent audit replay, and the v2.7.0 candidate before this fix.
-- **Issue:** Some invalid tier names could yield incorrect authorization or replay decisions. Task validation could omit the endpoint allowlist check when an egress action supplied no endpoint. The compiler could accept invalid declarations and references.
+- **Issue:** Some invalid tier names could yield incorrect authorization or replay decisions. Task validation could omit the endpoint allowlist check when an egress action supplied no endpoint. Earlier gateways could also send a tool call before applying the job card’s endpoint list to its answer. The compiler could accept invalid declarations and references.
+- **Fix:** A tool call is refused before sending if the job card omits the agent’s bound endpoint, including after approval. The gateway still checks each tool answer separately.
 - **Scope:** These flaws affected individual gates and replay. Other applicable gates still applied. Replay verifies recorded decisions and does not dispatch calls or release response content.
 - **Action:** Upgrade to v2.7.0 when released. Check that policies compile, verify each job card’s endpoint list against the agent’s policy binding, and review recorded decisions that used invalid classifications or relied on omitted endpoints.
 

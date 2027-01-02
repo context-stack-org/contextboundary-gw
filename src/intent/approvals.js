@@ -14,7 +14,7 @@ const current = (row, hash, matches) => row.policy_hash === hash && eligible(mat
 const reviewable = (row, hash, matchesFor) => row.reasons || row.step_rules ? row.policy_hash === hash : current(row, hash, matchesFor(row.tool));
 
 export async function approvalFor(txn, context, action, evaluated, env, policy) {
-  const { session_id, agent_id, policy_hash, admissionTicket } = context;
+  const { session_id, agent_id, policy_hash, admissionTicket, endpointAllowed } = context;
   const { action_hash } = await actionCommitment(action);
   const rows = (await previous(txn)).filter(row => sameCall(row, { agent_id, action_hash }));
   const declined = rows.find(row => row.statement?.decision === "decline");
@@ -31,6 +31,7 @@ export async function approvalFor(txn, context, action, evaluated, env, policy) 
     const decidedAt = evaluated.subjectDecidedAt ? Date.parse(evaluated.subjectDecidedAt) : now;
     // The recorded approval establishes order. The approver clock may differ.
     if (evaluated.subjectDecidedAt && decidedAt >= Date.parse(statement.end_time)) continue;
+    if (!endpointAllowed) return { endpointBlocked: true };
     if (admissionTicket) row.admission_ticket = admissionTicket;
     await txn.put(key(row.request_id), { ...row, used: true });
     return { approval: statement, approvalDecidedAt: new Date(decidedAt).toISOString() };

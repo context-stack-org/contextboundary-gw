@@ -56,7 +56,7 @@ sequenceDiagram
 
 You need Git, Node.js 22.19 or later, and [OPA](https://www.openpolicyagent.org/docs/#1-download-opa), a small policy tool. OPA must be on your PATH. The two values below are for local tests only. They are not real keys.
 
-The 16 PR-gate suites run locally using fixtures. After cloning and installing dependencies, the suites run offline. The 131 legacy scenarios include the 65 P-STRICT, 18 P-SESSION, 18 approval and 30 subject scenarios. The newer specification and emergency-stop checks run separately from that catalog.
+The 17 PR-gate suites run locally using fixtures. After cloning and installing dependencies, the suites run offline. The 131 legacy scenarios include the 65 P-STRICT, 18 P-SESSION, 18 approval and 30 subject scenarios. The newer specification and emergency-stop checks run separately from that catalog.
 
 ```bash
 opa version
@@ -131,6 +131,7 @@ npm.cmd run test:stop
 | `test:session-proof` | Signed session traffic and export verification | Local Worker |
 | `test:approval-guards`, `test:subject-guards`, `test:step-guards` | Verify that the suites detect isolated removal of checks | Disposable local copies |
 | `test:stop` | Emergency stop, lift, isolated reaches, accounting and recovery | Local Workers and a local spy upstream |
+| `test:example` | AMS example, receipt verification and a stale-context refusal | Local Worker |
 
 Use `npm run test:stop -- --measure` for the larger concurrency, timing and capacity runs. Use `npm run test:step-compiler` to run the compiler checks from `test:step-approvals` alone.
 
@@ -150,7 +151,7 @@ Run `npm run test:approval-guards` to check that the approval tests notice when 
 
 ## Release date check
 
-Replace `(DATE)` in the current version line with the release date in `YYYY-MM-DD` format and run `npm run check:release` before creating the version tag. CI runs the same check on version tags.
+Replace the entire `(DATE)` marker, including the parentheses, with the release date in `YYYY-MM-DD` format and run `npm run check:release` before creating the version tag. CI runs the same check on version tags.
 
 ## Emergency stop
 
@@ -167,7 +168,7 @@ To enable it, bind the stop coordinator, configure the installation and agent-to
 
 ## Mediation boundary
 
-- `tools/call` is evaluated before forwarding; only an `allow` decision is proxied upstream. The upstream response is then classified under R4 (policy-bound endpoint ceiling, capability floor, detectors) before it is released; only an `allow` or `modify` decision releases it.
+- `tools/call` is evaluated before forwarding. The job card must list the agent’s policy-bound endpoint before a call can be sent, including after approval. Only an `allow` decision is proxied upstream. The upstream response is then classified under R4 (policy-bound endpoint ceiling, capability floor, detectors) before it is released; only an `allow` or `modify` decision releases it.
 - `tools/list` is evaluated; a non-ALLOW result returns an empty list, and an allowed upstream list is filtered to permitted capabilities and envelope scope.
 - The POST router is closed by default. Only `initialize`, `ping` and `notifications/*` pass through without policy evaluation. Other non-governed methods, including resources and prompts, are refused. Batch requests are not supported. A pass-through request is forwarded as the gateway parsed it, not as raw bytes. Other HTTP methods are refused, except `DELETE` (session termination), which is forwarded without a body. Forwarding strips boundary identity and signature headers.
 

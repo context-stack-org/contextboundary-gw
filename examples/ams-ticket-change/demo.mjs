@@ -12,6 +12,7 @@ import { verifyReceipt } from "../../src/audit/receipts.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
 const target = argValue("--target") ?? "http://127.0.0.1:8787/mcp";
+const fixtureDate = argValue("--local-fixture-at");
 const simulateStale = args.includes("--stale");
 const saveReceipts = args.includes("--save-receipts");
 const ownerBootstrapKey = process.env.BOUNDARY_OWNER_BOOTSTRAP_KEY;
@@ -27,12 +28,15 @@ function argValue(flag) {
   return index >= 0 ? args[index + 1] : undefined;
 }
 
-async function contextOpsGate(manifest) {
+async function contextOpsGate(manifest, now) {
   const failures = [];
   if (!manifest.context?.context_owner) failures.push("ownership: no accountable context owner");
-  const lastValidated = simulateStale ? new Date(Date.now() - 30 * 24 * 3600 * 1000) : new Date(manifest.context.last_validated);
-  const ageHours = (Date.now() - lastValidated.getTime()) / 3600000;
-  if (ageHours > manifest.context.max_age_hours) failures.push(`freshness: ${ageHours.toFixed(0)}h old, max ${manifest.context.max_age_hours}h`);
+  const lastValidated = simulateStale ? now - 30 * 24 * 3600 * 1000 : Date.parse(manifest.context.last_validated);
+  const ageHours = (now - lastValidated) / 3600000;
+  const maxAge = manifest.context.max_age_hours;
+  if (!Number.isFinite(ageHours) || ageHours < 0 || !Number.isFinite(maxAge) || maxAge <= 0)
+    failures.push("freshness: invalid validation time or age limit");
+  else if (ageHours > maxAge) failures.push(`freshness: ${ageHours.toFixed(0)}h old, max ${maxAge}h`);
   if (manifest.operational_context?.change_window?.state !== "open") failures.push("operational context: change window is not open");
   if (!manifest.operational_context?.cab_reference) failures.push("operational context: no CAB reference");
   const untrusted = (manifest.context.sources ?? []).filter((source) => source.trust !== "trusted");
@@ -172,6 +176,13 @@ function printDecision(label, result) {
 
 async function main() {
   const manifest = JSON.parse(await readFile(join(here, "context-manifest.json"), "utf8"));
+  const contextNow = fixtureDate === undefined ? Date.now() : Date.parse(fixtureDate);
+  if (fixtureDate !== undefined) {
+    if (new URL(target).hostname !== "127.0.0.1" || !Number.isFinite(contextNow))
+      throw new Error("The local fixture needs a valid date and a loopback gateway.");
+    manifest.context.last_validated = new Date(contextNow).toISOString();
+    console.log(`Local fixture validation time: ${manifest.context.last_validated}; maximum age: ${manifest.context.max_age_hours}h.`);
+  }
   const agent = manifest.agent_binding.agent_id;
   agentSigner = await createEphemeralAgentSigner(agent);
   console.log(`Governed AMS Ticket Change Agent - ${manifest.ticket.id}: ${manifest.ticket.summary}`);
@@ -181,7 +192,7 @@ async function main() {
     ? "The local launcher registered this runtime-only public key with the local gateway."
     : `Register this public key in the gateway's trusted AGENT_KEY_REGISTRY before running: ${JSON.stringify(agentSigner.publicRecord)}`);
 
-  const failures = await contextOpsGate(manifest);
+  const failures = await contextOpsGate(manifest, contextNow);
   if (failures.length) {
     for (const failure of failures) console.log(`[BLOCK] ${failure}`);
     process.exit(2);

@@ -64,4 +64,5 @@ jobs:
       - run: npm run test:step-guards
       - name: Test emergency stop
         run: time npm run test:stop
+      - run: npm run test:example
       - run: npm audit --audit-level=high

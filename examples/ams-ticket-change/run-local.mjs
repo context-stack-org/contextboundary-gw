@@ -13,21 +13,23 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..");
-const port = 8787;
+const flags = process.argv.slice(2);
+const dateIndex = flags.indexOf("--context-date");
+const contextDate = dateIndex === -1 ? new Date().toISOString() : flags[dateIndex + 1];
+if (!contextDate || !Number.isFinite(Date.parse(contextDate))) {
+  throw new Error("--context-date requires a valid ISO 8601 date.");
+}
+const port = await availablePort();
 const ownerBootstrapKey = "local-demo-owner-bootstrap-value";
 const agentId = "agent:run-l1";
 const agentKeyId = "local-demo-agent-ed25519-ephemeral";
 const gatewayKeyId = "local-demo-gateway-ed25519-ephemeral";
 
-if (await portInUse(port)) {
-  throw new Error(`Local port ${port} is already in use. Stop the existing process and run this example again.`);
-}
-
 const [agent, gateway] = await Promise.all([createKeyPair(), createKeyPair()]);
 const registry = { [agentId]: [{ key_id: agentKeyId, public_jwk: agent.public_jwk }] };
 const receiptsDir = await mkdtemp(join(tmpdir(), "contextboundary-ams-receipts-"));
 const worker = spawn(process.execPath, [
-  findWrangler(), "dev", "--local", "--port", String(port),
+  findWrangler(), "dev", "--local", "--ip", "127.0.0.1", "--port", String(port),
   "--var", "UPSTREAM_MCP_URL:http://127.0.0.1:9/mcp",
   "--var", `INTENT_ENVELOPE_BOOTSTRAP_KEY:${ownerBootstrapKey}`,
   "--var", `GATEWAY_ED25519_KEY_ID:${gatewayKeyId}`,
@@ -43,7 +45,10 @@ try {
   await waitForGateway(worker);
   console.log(`Local gateway: http://127.0.0.1:${port}/mcp`);
   console.log("All bootstrap and signing values are runtime-only local test values.");
-  const demo = spawn(process.execPath, [join(here, "demo.mjs"), "--save-receipts"], {
+  const demo = spawn(process.execPath, [join(here, "demo.mjs"), "--save-receipts",
+    "--target", `http://127.0.0.1:${port}/mcp`, "--local-fixture-at", contextDate,
+    ...(flags.includes("--stale") ? ["--stale"] : [])
+  ], {
     cwd: repoRoot,
     stdio: "inherit",
     env: {
@@ -84,18 +89,13 @@ async function waitForGateway(child) {
   throw new Error(`Timed out starting the local Worker:\n${workerOutput}`);
 }
 
-async function portInUse(value) {
+async function availablePort() {
   const probe = createServer();
-  try {
-    probe.listen(value, "127.0.0.1");
-    await once(probe, "listening");
-    return false;
-  } catch (error) {
-    if (error?.code === "EADDRINUSE") return true;
-    throw error;
-  } finally {
-    if (probe.listening) await new Promise((resolveClose) => probe.close(resolveClose));
-  }
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address();
+  await new Promise(resolveClose => probe.close(resolveClose));
+  return port;
 }
 
 function findWrangler() {

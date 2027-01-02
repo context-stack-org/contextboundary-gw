@@ -8,11 +8,13 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { reviewApproval } from "../../connector/approver.mjs";
 import { gatewayClient } from "../../connector/http.mjs";
 import { openSession } from "../../connector/owner.mjs";
 import { replayDecision } from "../../src/audit/replay.js";
 import { evaluateIntentEnvelope, validateIntentEnvelope } from "../../src/intent/envelope.js";
 import { applyDeclaredTransform } from "../../src/r4/transforms.js";
+import { explain } from "../../src/reasons.js";
 import { createEphemeralR6Fixtures } from "../helpers/r6.mjs";
 import { compiledWorker, fakeSupport, owner } from "../stage-one/demo.mjs";
 
@@ -115,9 +117,19 @@ test("§3.3 accepts an empty source list and warns", () => inScratch(async path 
 }));
 
 test("§3.7, §3.9 and §4 ordinary gateway decisions", async t => inScratch(async path => {
-  const display = await compiledWorker(path, root, false, true);
+  const approvedTool = "review-status";
+  const display = await compiledWorker(path, root, false, true, "p-session.yaml", null, policy => {
+    policy.capabilities.push({ ...policy.capabilities.find(item => item.id === tool), id: approvedTool });
+    policy.approval_rules = [{ id: "review-status-check", when: "always", capabilities: [approvedTool] }];
+  });
   const keys = await createEphemeralR6Fixtures();
-  const upstream = fakeSupport(undefined, new Map([[tool, 0]]));
+  const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+  const approver = { role: owner.role, key_id: "fixture-approver", private_jwk: await crypto.subtle.exportKey("jwk", pair.privateKey) };
+  const approverKeys = { [owner.role]: [{
+    key_id: approver.key_id, public_jwk: await crypto.subtle.exportKey("jwk", pair.publicKey)
+  }] };
+  const calls = new Map([[tool, 0], [approvedTool, 0]]);
+  const upstream = fakeSupport(undefined, calls);
   upstream.listen(0, "127.0.0.1");
   await once(upstream, "listening");
   let runtime;
@@ -132,7 +144,8 @@ test("§3.7, §3.9 and §4 ordinary gateway decisions", async t => inScratch(asy
         AGENT_KEY_REGISTRY: JSON.stringify({
           [identity.id]: [{ key_id: keys.keyId, public_jwk: keys.agent.public_jwk }]
         }),
-        INTENT_ENVELOPE_BOOTSTRAP_KEY: owner.bootstrap_key
+        INTENT_ENVELOPE_BOOTSTRAP_KEY: owner.bootstrap_key,
+        BOUNDARY_APPROVER_KEYS: JSON.stringify(approverKeys)
       }
     }));
     const agent = { agent_id: identity.id, key_id: keys.keyId, private_jwk: keys.agent.private_jwk,
@@ -145,11 +158,50 @@ test("§3.7, §3.9 and §4 ordinary gateway decisions", async t => inScratch(asy
       const result = await evaluate(await job(), { ...action, payload_egress_tier: "unknown" });
       assert.deepEqual([result.decision, result.rule_id, result.envelope_failing_dimension], ["deny", "R4", "base_policy"]);
     });
-    await t.test("§3.3 tool responses check the task endpoint allowlist", async () => {
-      const request = await job({ endpoints: [] });
-      const invoke = { type: "invoke", capability: tool, payload: {} };
-      const reply = await request("tools/call", { name: tool, arguments: {} }, { action: invoke });
-      assert.equal(reply.result.reason, "envelope_violation:endpoint");
+    const send = async (request, capability) => (await request("tools/call", { name: capability, arguments: {} },
+      { action: { type: "invoke", capability, payload: {} } })).result;
+    for (const [label, endpoints] of [["empty", []], ["wrong", ["secondary"]], ["correct", ["primary"]]]) {
+      for (const capability of [tool, approvedTool]) {
+        const requiresApproval = capability === approvedTool;
+        await t.test(`§3.3 ${label} endpoints on a ${requiresApproval ? "reviewed" : "direct"} call`, async () => {
+          const session = await openSession(agent, { ...owner, endpoints }, { task_ref: "FIXTURE",
+            allowed_tools: [capability], action_limit: 10, expiry: limits.expires_at });
+          const request = gatewayClient(session);
+          const before = calls.get(capability);
+          if (requiresApproval) {
+            const held = await send(request, capability);
+            assert.equal(held.decision, "step_up");
+            assert.equal(calls.get(capability), before);
+            await reviewApproval(approver, { gateway: agent.gateway, session_id: session.session_id,
+              request_id: held.approval_request.id, tool: capability, arguments: {}
+            }, { show: () => {}, ask: () => "approve" });
+          }
+          const result = await send(request, capability);
+          if (label === "correct") {
+            assert.equal(calls.get(capability) - before, 1);
+            assert.ok(result.content);
+          } else {
+            assert.equal(result.reason, "envelope_violation:endpoint");
+            assert.equal(calls.get(capability) - before, 0);
+          }
+        });
+      }
+    }
+    await t.test("§3.3 a refusal explains the job card and confirms no call was sent", async () => {
+      const result = await send(await job({ endpoints: [] }), tool);
+      assert.match(result.explanation.text, /job card does not list this agent’s endpoint/i);
+      assert.match(result.explanation.text, /ask the session owner to add it/i);
+      assert.match(result.explanation.text, /call was not sent/i);
+      assert.doesNotMatch(result.explanation.text, /primary|secondary|agent:run-l3/);
+    });
+    await t.test("§3.3 withholding an answer explains the job card and the earlier call", () => {
+      const result = { decision: "deny", reason: "envelope_violation:endpoint" };
+      const message = explain(result, display.policy, "withheld-answer").text;
+      assert.match(message, /the tool answered/i);
+      assert.match(message, /answer was withheld/i);
+      assert.match(message, /job card does not list this agent’s endpoint/i);
+      assert.match(message, /ask the session owner to add it/i);
+      assert.doesNotMatch(message, /not sent|primary|secondary|agent:run-l3/);
     });
     await t.test("§3.7 detector examines exactly 65,536 units and escalates 65,537", async () => {
       const request = await job();

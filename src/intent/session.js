@@ -14,6 +14,7 @@ import { findSubjectTrigger } from "./subject-ledger.js";
 import { namedSubjects } from "./subject-values.js";
 import { canonicalize, sha256Hex } from "./canonical.js";
 import {
+  allowsEgressEndpoint,
   driftReviewThreshold,
   evaluateIntentEnvelope,
   safeTraceAction,
@@ -128,11 +129,14 @@ export class IntentSession extends DurableObject {
       const evaluated = await evaluateAction(state, identityId, action, {
         subject: subject ?? requireSubject(action), targetKey: this.env.BOUNDARY_SUBJECT_KEY
       });
+      const endpointAllowed = !toolSession
+        || allowsEgressEndpoint(state.envelope.authorized, identityRecord(identityId)?.endpoint);
       if (toolSession && evaluated.matches && evaluated.result.decision === "step_up") {
         const policy_hash = await policyArtifactHash(policyData);
-        const { approval, approvalDecidedAt, declined } = await approvalFor(txn,
-          { session_id: toolSession, agent_id: identityId, policy_hash, admissionTicket }, action,
+        const { approval, approvalDecidedAt, declined, endpointBlocked } = await approvalFor(txn,
+          { session_id: toolSession, agent_id: identityId, policy_hash, admissionTicket, endpointAllowed }, action,
           deferredCondition(action) ? { ...evaluated, ordinary: null } : evaluated, this.env, policyData);
+        if (endpointBlocked) return recordEndpointRefusal(txn, state, action, evaluated.ordinary);
         if (approval) {
           const reason = evaluated.matches.some(match => !match.subject && !match.step)
             ? "session_sequence_approved" : evaluated.matches.some(match => match.subject)
@@ -156,6 +160,8 @@ export class IntentSession extends DurableObject {
 
         }
       }
+      if (!endpointAllowed && ["allow", "modify"].includes(evaluated.result.decision))
+        return recordEndpointRefusal(txn, state, action, evaluated.result);
       const rule = evaluated.result.decision === "allow" && !evaluated.result.approval ? deferredCondition(action) : null;
       if (rule) {
         const token = crypto.randomUUID();
@@ -384,6 +390,14 @@ function matchSessionRule(rules, trace, capability) {
   const matches = collectSessionRules(rules, trace, capability);
   const match = matches.find(({ rule }) => rule.outcome === "deny") ?? matches[0];
   return match ? { ...match, matches } : null;
+}
+
+function recordEndpointRefusal(txn, state, action, base) {
+  return recordDecision(txn, state, action, {
+    result: { ...base, decision: "deny", rule_id: "R3", reason: "envelope_violation:endpoint",
+      in_envelope: false, envelope_failing_dimension: "endpoint", obligation: null, obligations: [] },
+    traceEventType: "invoke", drift: true
+  });
 }
 
 async function recordDecision(txn, state, action, evaluated) {

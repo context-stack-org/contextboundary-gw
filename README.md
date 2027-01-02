@@ -6,7 +6,7 @@
 
 **It can also connect steps across agents.** If one agent resets a user's password and another agent, in another session, later wants to change that user's sign-in phone, the second step waits until a person approves that exact request. This is called a [subject rule](#subject-rules-across-sessions).
 
-**Current version: v2.7.0** (DATE). Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases) · [Docs](https://context-stack.org/docs/) · [131 legacy conformance scenarios](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
+**Current version: v2.7.0** 2027-01-02. Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases) · [Docs](https://context-stack.org/docs/) · [131 legacy conformance scenarios](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
 
 **A person can also approve a marked step or a new target.** Give the job card an explicit target list to stop calls to other targets. The review shows what the call does, who it affects, and why it was held. See [Step approvals and job card targets](#step-approvals-and-job-card-targets).
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.7.0 (2027-01-02)
 
 - Added an optional emergency stop for a job, agent, solution or installation. It blocks new governed work in that reach and requires two distinct enrolled signers to lift. Calls already sent can still finish.
 - Policy evaluation, task checks and independent replay reject explicitly unknown levels. Before sending a tool call, the gateway checks that the job card lists the agent’s policy-bound endpoint, including after approval. It sends nothing if the endpoint is missing or the list is empty. Tool responses retain their own endpoint check, and explicit egress uses the bound endpoint when none is supplied.

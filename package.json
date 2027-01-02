@@ -6,6 +6,7 @@
   "description": "ContextBoundary MCP gateway with compiled policy enforcement.",
   "license": "Apache-2.0",
   "scripts": {
+    "check:release": "node scripts/check-release-version.mjs --release",
     "compile:policy": "node scripts/compile-policy.mjs",
     "dev": "npx wrangler dev",
     "test": "node test/conformance/run.mjs",

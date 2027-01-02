@@ -56,7 +56,7 @@ sequenceDiagram
 
 You need Git, Node.js 22.19 or later, and [OPA](https://www.openpolicyagent.org/docs/#1-download-opa), a small policy tool. OPA must be on your PATH. The two values below are for local tests only. They are not real keys.
 
-The 16 PR-gate suites run locally using fixtures. After cloning and installing dependencies, the suites run offline.
+The 16 PR-gate suites run locally using fixtures. After cloning and installing dependencies, the suites run offline. The 131 legacy scenarios include the 65 P-STRICT, 18 P-SESSION, 18 approval and 30 subject scenarios. The newer specification and emergency-stop checks run separately from that catalog.
 
 ```bash
 opa version
@@ -123,7 +123,7 @@ npm.cmd run test:stop
 | `test:step-approvals` | Step approval, card targets, remembered targets, review, audit and replay | Local Worker and local spy upstream |
 | `test:interception` | 93 assertions for discovery, invocation, response interception and router closure | Local Worker and local spy upstream |
 | `test:receipts` | 10 assertions for chained receipts and public-key verification | Node-only |
-| `test:intent-envelope` | Frozen declared-intent envelopes and the full egress ceiling matrix | Local Workers |
+| `test:intent-envelope` | Frozen declared-intent envelopes, the full egress ceiling matrix and specification regressions | Local Workers |
 | `test:r4` | MODIFY and DEFER outcomes, and action-budget regressions | Local Worker and local spy upstream |
 | `test:r6` | 17 assertions for agent signatures, rotation, replay, and public-key verification | Local Worker |
 | `test:r8` | 10 assertions for OpenTelemetry export | Node-only with a local collector |
@@ -148,6 +148,10 @@ Run `npm run test:approval-guards` to check that the approval tests notice when 
 - A `tools/call` receipt chains the invoke and the response classification in one sealed chain. When the response is released, the receipt is in the `boundary-receipt` header (base64url JSON).
 - Resuming your own deferred action with an unmet condition is denied `resume_condition_unmet`; a missing or foreign record stays `deferred_record_unavailable`.
 
+## Release date check
+
+Replace `(DATE)` in the current version line with the release date in `YYYY-MM-DD` format and run `npm run check:release` before creating the version tag. CI runs the same check on version tags.
+
 ## Emergency stop
 
 An enrolled operator can stop new admissions for governed work in a selected reach. Work admitted before the press can still dispatch before confirmation. A call already sent can still finish.
@@ -169,11 +173,11 @@ To enable it, bind the stop coordinator, configure the installation and agent-to
 
 The gateway also handles `server/discover`, `boundary/evaluate`, `boundary/benchmark`, `boundary/session.start`, and `boundary/deferred.resume` locally.
 
-The task's `egress_tier_ceiling` is the most protected data tier that the task allows to pass. For example, a ceiling of `II` allows data classified as `II` or `III` and holds back `I`. The task check applies to explicit egress decisions and tool responses after R4 allows the data. The policy's endpoint ceiling can further restrict either path.
+The task's `egress_tier_ceiling` is the most protected data tier that the task allows to pass. For example, a ceiling of `II` allows data classified as `II` or `III` and holds back `I`. The task check applies to explicit egress decisions and tool responses after R4 allows the data. When an egress action omits its endpoint, the task checks the endpoint bound to the agent in policy. An empty task endpoint list allows no egress. The policy's endpoint ceiling can further restrict either path.
 
 ## Receipts and verification
 
-Decision receipts are hash-chained and sealed with Ed25519. Verification uses public keys only, so a third party can verify a receipt without a private key. HMAC-SHA256 is used only for the intent-envelope bootstrap proof, not for the gateway receipt seal.
+Decision receipts are hash-chained and sealed with Ed25519. Verification uses public keys only, so a third party can verify a receipt without a private key. The gateway uses HMAC-SHA256 for the intent-envelope bootstrap proof, the owner-authenticated record export proof, keyed subject and learned-target tags, job-card and individual target commitments, and deriving the AES key used for deferred targets.
 
 Run the verifier with a receipt and public-key bundle:
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
@@ -18,6 +18,9 @@ try {
   assert.deepEqual(baseline.body.result.supportedVersions, ["2026-07-28"], "S-DISC-01: supported versions are the gateway's modern surface");
   assert.deepEqual(baseline.body.result.capabilities, { tools: {} }, "S-DISC-02: unbound caller receives empty capabilities");
   assert.equal(baseline.body.result._meta["io.modelcontextprotocol/serverInfo"].name, "contextboundary-gw", "S-DISC-05: server identity is in the spec metadata location");
+  const { version } = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
+  assert.equal(baseline.body.result._meta["io.modelcontextprotocol/serverInfo"].version, version,
+    "Discovery version matches package.json");
   assert.equal(baseline.body.result.serverInfo, undefined, "S-DISC-05: discovery has no deprecated top-level serverInfo");
   assert.equal(baseline.body.result.resultType, "complete", "S-DISC-05: response has a complete result");
 } finally {
@@ -70,7 +73,7 @@ try {
   assert.deepEqual(Object.keys(l3.body.result.capabilities.tools), ["triage-alert", "apply-change"], "S-DISC-04: identity-specific filtering does not leak vendor capability");
   assert.notDeepEqual(l1.body.result.capabilities, l3.body.result.capabilities, "S-DISC-04: two identities do not receive each other's capabilities");
 
-  console.log(JSON.stringify({ status: "green", assertions: 15, upstream_calls: upstreamCalls.length }, null, 2));
+  console.log(JSON.stringify({ status: "green", assertions: 16, upstream_calls: upstreamCalls.length }, null, 2));
 } finally {
   await configured.stop();
   await new Promise((resolveClose) => upstream.close(resolveClose));

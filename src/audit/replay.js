@@ -1,3 +1,4 @@
+import { lookupName, ordinalFor } from "../policy/catalog.js";
 import { subjectMatches } from "../intent/subject-ledger.js";
 
 const stepReasons = { always: "step_approval", new_target: "new_target", off_card_target: "off_card_target" };
@@ -36,8 +37,8 @@ export function verifyStepEvidence(event, artifact, envelope) {
 // Independent policy replay consumes classifications and policy evidence, never raw payload.
 export function replayDecision(event, artifact) {
   const action = event.action;
-  const identity = artifact.identities?.[event.agent_id];
-  const cap = artifact.capabilities?.[action?.capability];
+  const identity = lookupName(artifact.identities, event.agent_id);
+  const cap = lookupName(artifact.capabilities, action?.capability);
   const inputs = event.replay_inputs;
   const result = (decision, rule_id) => ({ decision, rule_id });
   if (event.rule_id === "E1") return null; // Cryptographic, not policy replay.
@@ -83,18 +84,20 @@ export function replayDecision(event, artifact) {
   }
   if (action.type === "egress") {
     const protection = artifact.egress_protection;
-    const ceiling = artifact.endpoints?.[identity.endpoint]?.zone_protection;
+    const ceiling = lookupName(artifact.endpoints, identity.endpoint)?.zone_protection;
     if (!cap || !protection || !Number.isInteger(ceiling) || !Object.hasOwn(inputs, "payload_egress_tier")
       || !Object.hasOwn(inputs, "crossing_egress_tier") || !Array.isArray(inputs.detector_firings)) return null;
-    const payload = inputs.payload_egress_tier == null ? 0 : protection[inputs.payload_egress_tier];
-    if (payload === undefined) return null;
+    const payload = inputs.payload_egress_tier == null ? 0 : ordinalFor(protection, inputs.payload_egress_tier);
+    const requested = inputs.crossing_egress_tier == null ? ceiling : ordinalFor(protection, inputs.crossing_egress_tier);
+    if (payload === undefined || requested === undefined) return result("deny", "R4");
+    if (!Number.isInteger(cap.egress_protection)) return null;
     let effective = Math.max(cap.egress_protection, payload);
     for (const detector of inputs.detector_firings) {
       const record = artifact.egress_detectors.find(d => d.id === detector);
-      if (!record) return null;
+      if (!Number.isInteger(record?.min_protection)) return null;
       effective = Math.max(effective, record.min_protection);
     }
-    const crossing = inputs.crossing_egress_tier == null ? ceiling : Math.min(ceiling, protection[inputs.crossing_egress_tier] ?? -1);
+    const crossing = Math.min(ceiling, requested);
     return result(effective > crossing ? "deny" : "allow", "R4");
   }
   if (action.type === "continuity") return null;

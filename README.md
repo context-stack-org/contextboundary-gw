@@ -6,7 +6,7 @@
 
 **It can also connect steps across agents.** If one agent resets a user's password and another agent, in another session, later wants to change that user's sign-in phone, the second step waits until a person approves that exact request. This is called a [subject rule](#subject-rules-across-sessions).
 
-**Current version: v2.6.0** (1 Jan 2027). Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases/tag/v2.6.0) · [Docs](https://context-stack.org/docs/) · [131 legacy conformance scenarios](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
+**Current version: v2.7.0** 2027-01-02. Self-hosted, Apache 2.0. [Release notes](https://github.com/context-stack-org/contextboundary-gw/releases) · [Docs](https://context-stack.org/docs/) · [131 legacy conformance scenarios](test/TEST-CASES.csv) Official home: https://github.com/context-stack-org. Latest versions of all parts: https://context-stack.org/llms.txt
 
 **A person can also approve a marked step or a new target.** Give the job card an explicit target list to stop calls to other targets. The review shows what the call does, who it affects, and why it was held. See [Step approvals and job card targets](#step-approvals-and-job-card-targets).
 
@@ -52,11 +52,11 @@ sequenceDiagram
 
 ## Quickstart
 
-[See all 131 gateway test scenarios (CSV)](test/TEST-CASES.csv).
+[See the 131 legacy conformance scenarios (CSV)](test/TEST-CASES.csv).
 
 You need Git, Node.js 22.19 or later, and [OPA](https://www.openpolicyagent.org/docs/#1-download-opa), a small policy tool. OPA must be on your PATH. The two values below are for local tests only. They are not real keys.
 
-The test suite runs locally. It does not require a deployed Worker or any network access after `git clone` and `npm ci`.
+The 17 PR-gate suites run locally using fixtures. After cloning and installing dependencies, the suites run offline. The 131 legacy scenarios include the 65 P-STRICT, 18 P-SESSION, 18 approval and 30 subject scenarios. The newer specification and emergency-stop checks run separately from that catalog.
 
 ```bash
 opa version
@@ -78,44 +78,62 @@ npm run test:r4
 npm run test:r6
 npm run test:r8
 npm run test:server-discover
+npm run test:session-proof
+npm run test:approval-guards
+npm run test:subject-guards
+npm run test:step-guards
+npm run test:stop
 ```
 
 ```powershell
 opa version
 git clone https://github.com/context-stack-org/contextboundary-gw.git
 Set-Location contextboundary-gw
-npm ci
+npm.cmd ci
 
 $env:TEST_AUDIT_SEAL_KEY = 'local-test-value'
 $env:TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY = 'local-owner-bootstrap-value'
 
-npm run test:conformance
-npm run test:approvals
-npm run test:subject-rules
-npm run test:step-approvals
-npm run test:interception
-npm run test:receipts
-npm run test:intent-envelope
-npm run test:r4
-npm run test:r6
-npm run test:r8
-npm run test:server-discover
+npm.cmd run test:conformance
+npm.cmd run test:approvals
+npm.cmd run test:subject-rules
+npm.cmd run test:step-approvals
+npm.cmd run test:interception
+npm.cmd run test:receipts
+npm.cmd run test:intent-envelope
+npm.cmd run test:r4
+npm.cmd run test:r6
+npm.cmd run test:r8
+npm.cmd run test:server-discover
+npm.cmd run test:session-proof
+npm.cmd run test:approval-guards
+npm.cmd run test:subject-guards
+npm.cmd run test:step-guards
+npm.cmd run test:stop
 ```
 
-`TEST_AUDIT_SEAL_KEY` and `TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY` are arbitrary, non-empty values used only by local tests; they are not production secrets. `test:conformance` and `test:intent-envelope` require both values. `test:interception` requires `TEST_AUDIT_SEAL_KEY`. The other four existing suites create their own ephemeral test material; `test:server-discover` needs no test values.
+`TEST_AUDIT_SEAL_KEY` and `TEST_INTENT_ENVELOPE_BOOTSTRAP_KEY` are arbitrary, non-empty values used only by local tests; they are not production secrets. `test:conformance` and `test:intent-envelope` require both values. `test:interception` requires `TEST_AUDIT_SEAL_KEY`. Set both values for the full run. Tests that use generated signing credentials create them locally.
 
 | Suite | Coverage | Local execution |
 | --- | --- | --- |
 | `test:conformance` | 65 P-STRICT scenarios and 18 optional P-SESSION sequence scenarios | Two isolated local Workers |
 | `test:session-rules` | P-SESSION sequence scenarios alone | Local Worker |
+| `test:approvals` | Approval workflow, scope, expiry and replay | Local Worker and local spy upstream |
+| `test:subject-rules` | Cross-session subject ordering and replay | Local Workers |
 | `test:step-approvals` | Step approval, card targets, remembered targets, review, audit and replay | Local Worker and local spy upstream |
 | `test:interception` | 93 assertions for discovery, invocation, response interception and router closure | Local Worker and local spy upstream |
 | `test:receipts` | 10 assertions for chained receipts and public-key verification | Node-only |
-| `test:intent-envelope` | 28 assertions for frozen declared-intent envelopes | Local Worker |
+| `test:intent-envelope` | Frozen declared-intent envelopes, the full egress ceiling matrix and specification regressions | Local Workers |
 | `test:r4` | MODIFY and DEFER outcomes, and action-budget regressions | Local Worker and local spy upstream |
 | `test:r6` | 17 assertions for agent signatures, rotation, replay, and public-key verification | Local Worker |
 | `test:r8` | 10 assertions for OpenTelemetry export | Node-only with a local collector |
-| `test:server-discover` | 15 assertions for locally-answered, policy-filtered discovery | Local Worker and local spy upstream |
+| `test:server-discover` | 16 assertions for locally-answered, policy-filtered discovery | Local Worker and local spy upstream |
+| `test:session-proof` | Signed session traffic and export verification | Local Worker |
+| `test:approval-guards`, `test:subject-guards`, `test:step-guards` | Verify that the suites detect isolated removal of checks | Disposable local copies |
+| `test:stop` | Emergency stop, lift, isolated reaches, accounting and recovery | Local Workers and a local spy upstream |
+| `test:example` | AMS example, receipt verification and a stale-context refusal | Local Worker |
+
+Use `npm run test:stop -- --measure` for the larger concurrency, timing and capacity runs. Use `npm run test:step-compiler` to run the compiler checks from `test:step-approvals` alone.
 
 Optional session rules use a deployment-bound policy and an open session. The P-SESSION fixture covers ordered capability pairs, deferred resumption, and replay of a recorded trigger. The gateway can raise an approval obligation or deny the later action. The rules operate on capability IDs in one session.
 
@@ -131,17 +149,36 @@ Run `npm run test:approval-guards` to check that the approval tests notice when 
 - A `tools/call` receipt chains the invoke and the response classification in one sealed chain. When the response is released, the receipt is in the `boundary-receipt` header (base64url JSON).
 - Resuming your own deferred action with an unmet condition is denied `resume_condition_unmet`; a missing or foreign record stays `deferred_record_unavailable`.
 
+## Release date check
+
+Replace the entire `(DATE)` marker, including the parentheses, with the release date in `YYYY-MM-DD` format and run `npm run check:release` before creating the version tag. CI runs the same check on version tags.
+
+## Emergency stop
+
+An enrolled operator can stop new admissions for governed work in a selected reach. Work admitted before the press can still dispatch before confirmation. A call already sent can still finish.
+
+| Reach | Work covered |
+| --- | --- |
+| Job | One job card |
+| Agent | One agent’s jobs |
+| Solution | Jobs for the agents assigned to one solution |
+| All | All governed work in this gateway installation |
+
+To enable it, bind the stop coordinator, configure the installation and agent-to-solution map, enroll operator public keys and set `BOUNDARY_STOP_ENABLED` to `true`. Two distinct enrolled people must sign to lift a stop. See [STOP.md](STOP.md) for setup, confirmation and recovery.
+
 ## Mediation boundary
 
-- `tools/call` is evaluated before forwarding; only an `allow` decision is proxied upstream. The upstream response is then classified under R4 (policy-bound endpoint ceiling, capability floor, detectors) before it is released; only an `allow` or `modify` decision releases it.
+- `tools/call` is evaluated before forwarding. The job card must list the agent’s policy-bound endpoint before a call can be sent, including after approval. Only an `allow` decision is proxied upstream. The upstream response is then classified under R4 (policy-bound endpoint ceiling, capability floor, detectors) before it is released; only an `allow` or `modify` decision releases it.
 - `tools/list` is evaluated; a non-ALLOW result returns an empty list, and an allowed upstream list is filtered to permitted capabilities and envelope scope.
 - The POST router is closed by default. Only `initialize`, `ping` and `notifications/*` pass through without policy evaluation. Other non-governed methods, including resources and prompts, are refused. Batch requests are not supported. A pass-through request is forwarded as the gateway parsed it, not as raw bytes. Other HTTP methods are refused, except `DELETE` (session termination), which is forwarded without a body. Forwarding strips boundary identity and signature headers.
 
 The gateway also handles `server/discover`, `boundary/evaluate`, `boundary/benchmark`, `boundary/session.start`, and `boundary/deferred.resume` locally.
 
+The task's `egress_tier_ceiling` is the most protected data tier that the task allows to pass. For example, a ceiling of `II` allows data classified as `II` or `III` and holds back `I`. The task check applies to explicit egress decisions and tool responses after R4 allows the data. When an egress action omits its endpoint, the task checks the endpoint bound to the agent in policy. An empty task endpoint list allows no egress. The policy's endpoint ceiling can further restrict either path.
+
 ## Receipts and verification
 
-Decision receipts are hash-chained and sealed with Ed25519. Verification uses public keys only, so a third party can verify a receipt without a private key. HMAC-SHA256 is used only for the intent-envelope bootstrap proof, not for the gateway receipt seal.
+Decision receipts are hash-chained and sealed with Ed25519. Verification uses public keys only, so a third party can verify a receipt without a private key. The gateway uses HMAC-SHA256 for the intent-envelope bootstrap proof, the owner-authenticated record export proof, keyed subject and learned-target tags, job-card and individual target commitments, and deriving the AES key used for deferred targets.
 
 Run the verifier with a receipt and public-key bundle:
 

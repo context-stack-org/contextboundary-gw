@@ -9,22 +9,110 @@ import { explain } from "./reasons.js";
 import policyData from "./policy/generated/data.json";
 import { createSealedReceipt, policyArtifactHash } from "./audit/receipts.js";
 import { canonicalize, hashIntentEnvelope, hmacSha256Hex, sha256Hex } from "./intent/canonical.js";
+import { allowsEgressEndpoint, allowsEgressTier } from "./intent/envelope.js";
 import { gatewayKeyMaterial } from "./identity/gateway-key.js";
-import { APPROVAL_READ, APPROVAL_DECIDE } from "./audit/approval-proof.js";
+import { APPROVAL_READ, APPROVAL_DECIDE, keyForGateway, verifyStatement } from "./audit/approval-proof.js";
 import { verifyAgentSignature, toBase64Url } from "./identity/signatures.js";
 import { applyDeclaredTransform, declaredTransforms } from "./r4/transforms.js";
 import { exportOtlpReceipt } from "./r8/otel.js";
 import { coordinateSubject } from "./intent/subject.js";
 import { namedSubjects } from "./intent/subject-values.js";
+import { coordinator, handleStopControl, solutionFor, STOP_PATH, stopEnabled, validJob } from "./stop/control.js";
+export { StopCoordinator } from "./stop/coordinator.js";
 export { IntentSubject } from "./intent/subject.js";
 export { IntentSession } from "./intent/session.js";
 
 const DEFAULT_UPSTREAM_MCP_URL = "https://mcp.context-stack.org/mcp";
 const SUPPORTED_MCP_VERSIONS = ["2026-07-28"];
-const GATEWAY_SERVER_INFO = { name: "contextboundary-gw", version: "2.5.0" };
+const GATEWAY_SERVER_INFO = { name: "contextboundary-gw", version: "2.7.0" };
+const ADMISSION_HANDOFF = Symbol("stopAdmissionHandoff");
+const ADMISSION_TICKET = Symbol("stopAdmissionTicket");
+class ExpiredStopTicket extends Error {}
+const STOP_GOVERNED_METHODS = new Set([
+  "tools/call", "tools/list", "server/discover", "boundary/evaluate", "boundary/deferred.resume",
+  "boundary/session.start", "boundary/approval.read", "boundary/approval.decide"
+]);
 
 export default {
   async fetch(request, env, ctx) {
+    const path = new URL(request.url).pathname;
+    if (path === STOP_PATH) return handleStopControl(request, env, policyData);
+    if (!stopEnabled(env) || path !== "/mcp" || ["GET", "OPTIONS"].includes(request.method)) {
+      return gatewayFetch(request, env, ctx);
+    }
+    const message = request.method === "POST" ? await readJsonRpcMessage(request.clone()) : null;
+    // Owner-authenticated exports remain available for incident review.
+    if (message?.method === "boundary/session.export") return gatewayFetch(request, env, ctx, message);
+    const deny = () => jsonRpcError(message?.id ?? null, -32004, "Gateway unavailable", { reason: "gateway_unavailable" });
+    if (!STOP_GOVERNED_METHODS.has(message?.method)) return deny();
+    try {
+      const store = coordinator(env);
+      const job = request.headers.get("mcp-session-id");
+      const start = message?.method === "boundary/session.start";
+      const approval = ["boundary/approval.read", "boundary/approval.decide"].includes(message?.method);
+      const agent = request.headers.get("boundary-agent-id");
+      if (!validJob(job) || (request.headers.has("mcp-method") && request.headers.get("mcp-method") !== message.method)
+        || !await verifiedBeforeAdmission(message, request.headers, env, job, approval)) return deny();
+      const result = await store.admit({ job, agent, solution: start ? solutionFor(env, agent) : null, start, approval });
+      if (!result.ticket) {
+        await store.countRefusal(result.reason);
+        return deny();
+      }
+      let handedOff = false;
+      let openedUntil = null;
+      const dispatch = async upstream => {
+        handedOff = true;
+        const response = await store.dispatch(result.ticket, upstream);
+        if (!response) throw new ExpiredStopTicket();
+        return response;
+      };
+      const admittedEnv = Object.create(env, {
+        [ADMISSION_HANDOFF]: { value: dispatch },
+        [ADMISSION_TICKET]: { value: result.ticket }
+      });
+      let response;
+      try {
+        response = await gatewayFetch(request, admittedEnv, ctx, message);
+        if (start && (await response.clone().json()).result?.decision === "allow") {
+          openedUntil = Date.parse(message.params.intent_envelope.limits.expires_at);
+        }
+      } finally {
+        if (!handedOff && !await store.finish(result.ticket, openedUntil)) {
+          if (start) await intentSession(env, job).abortOpening(result.ticket);
+          response = deny();
+        }
+      }
+      return response;
+    } catch {
+      console.error("stop_admission_unavailable");
+      return deny();
+    }
+  }
+};
+
+async function verifiedBeforeAdmission(message, headers, env, job, approval) {
+  if (approval) {
+    const statement = message.params;
+    const purpose = message.method === "boundary/approval.read" ? APPROVAL_READ : APPROVAL_DECIDE;
+    return statement?.session_id === job && statement.purpose === purpose
+      && await verifyStatement(statement, keyForGateway(env, policyData, statement.role, statement.key_id));
+  }
+  let action;
+  switch (message.method) {
+    case "boundary/session.start": action = { type: "session.start" }; break;
+    case "tools/list":
+    case "server/discover": action = { type: "discover" }; break;
+    case "boundary/evaluate": action = message.params?.action ?? {}; break;
+    case "boundary/deferred.resume":
+      action = { type: "deferred.resume", resume_token: message.params?.resume_token,
+        condition_id: message.params?.condition?.id ?? null }; break;
+    case "tools/call":
+      action = { type: "invoke", capability: message.params?.name, payload: message.params?.arguments ?? {} }; break;
+  }
+  return (await verifyRequestAgent(identityRecord(headers.get("boundary-agent-id") ?? ""), action, headers, env, job)).ok;
+}
+
+async function gatewayFetch(request, env, ctx, parsed) {
     if (request.method === "OPTIONS") {
       return withCors(new Response(null, { status: 204 }));
     }
@@ -64,7 +152,7 @@ export default {
     }
 
     if (request.method === "POST") {
-      const message = await readJsonRpcMessage(request);
+      const message = parsed ?? await readJsonRpcMessage(request);
       if (Array.isArray(message)) {
         return jsonRpcError(null, -32600, "batch requests are not supported");
       }
@@ -135,8 +223,7 @@ export default {
       return proxyMcpRequest(new Request(request.url, { method: "DELETE", headers }), env);
     }
     return withCors(new Response(JSON.stringify({ error: "Method not allowed" }), { status: 405, headers: { "content-type": "application/json; charset=utf-8", allow: "GET, POST, DELETE, OPTIONS" } }));
-  }
-};
+}
 
 async function handleBoundaryRequest(message, headers, env, ctx) {
   if (message.method === "boundary/benchmark") {
@@ -176,7 +263,8 @@ async function handleSessionStart(message, headers, env, ctx) {
     ? { ok: false, reason: "owner_proof_unavailable" }
     : !timingSafeEqual(ownerProof, expectedOwnerProof)
       ? { ok: false, reason: "owner_proof_invalid" }
-      : await intentSession(env, sessionId).start({ identity, sessionId, envelope });
+      : await intentSession(env, sessionId).start({ identity, sessionId, envelope,
+        openingTicket: env[ADMISSION_TICKET] });
   const result = started.ok
     ? {
         decision: "allow",
@@ -438,8 +526,22 @@ async function handleToolCall(message, headers, env, ctx) {
       headers,
       body: JSON.stringify({ ...message, params: { ...message.params, name: forwarded.capability, arguments: forwarded.payload ?? {} } })
     }), env, { method: "tools/call", name: forwarded.capability });
-  } catch {
+  } catch (error) {
+    if (error instanceof ExpiredStopTicket) {
+      await intentSession(env, sessionId).recordUnsent(authorisation);
+      return jsonRpcError(message.id, -32004, "The admission expired.", { reason: "admission_expired" });
+    }
     return proofError(message.id, true);
+  }
+  const learning = invoke.envelopeContext?.pendingLearn;
+  if (learning) {
+    try {
+      await env.INTENT_SUBJECTS.getByName(learning.key).commitLearn(learning.eventId);
+    } catch {
+      // The call was dispatched under its exact approval. A failed promotion
+      // leaves only an expiring, non-authorising reservation.
+      console.error("known_target_promotion_unavailable");
+    }
   }
   let upstreamMessage;
   try {
@@ -498,13 +600,13 @@ async function evaluateDerivedEgress(identityId, action, envelopeContext) {
     const base = await evaluateBoundary(identityId, candidate, envelopeContext ?? {});
     if (base.decision !== "allow")
       return { ...base, decision: "deny", in_envelope: false, envelope_failing_dimension: "base_policy" };
-    const ceiling = envelope?.authorized?.egress_tier_ceiling;
-    const protection = policyData.egress_protection;
-    const permitted = typeof ceiling === "string" && Object.hasOwn(protection, ceiling)
-      && Object.hasOwn(protection, base.egress_tier_seen) && protection[base.egress_tier_seen] >= protection[ceiling];
-    if (!permitted)
-      return { ...base, decision: "deny", rule_id: "R3", reason: "envelope_violation:egress",
-        obligations: [], obligation: null, in_envelope: false, envelope_failing_dimension: "egress" };
+    const authorized = envelope?.authorized;
+    const endpoint = candidate.endpoint ?? identityRecord(identityId)?.endpoint;
+    const violation = !allowsEgressEndpoint(authorized, endpoint) ? "endpoint"
+      : !allowsEgressTier(base.egress_tier_seen, authorized.egress_tier_ceiling) ? "egress" : null;
+    if (violation)
+      return { ...base, decision: "deny", rule_id: "R3", reason: `envelope_violation:${violation}`,
+        obligations: [], obligation: null, in_envelope: false, envelope_failing_dimension: violation };
     return { ...base, in_envelope: true, envelope_failing_dimension: null };
   }
   const result = await classify(action);
@@ -618,7 +720,8 @@ async function evaluateAndAudit(identityId, action, env, sessionId, headers, ctx
   if (!agentAuth.ok) {
     result = authOrEnvelopeFailure(identity, agentAuth.reason);
   } else {
-    const decided = await coordinateSubject(env, sessionId, { identityId, action, ...(toolCall ? { toolSession: sessionId } : {}) }, action);
+    const decided = await coordinateSubject(env, sessionId, { identityId, action,
+      ...(toolCall ? { toolSession: sessionId, deferLearning: stopEnabled(env), admissionTicket: env[ADMISSION_TICKET] } : {}) }, action);
     if (decided.subjectWriteFailed) {
       result = subjectUnavailable(identity);
       envelopeContext = { subjectLabel: namedSubjects(policyData, action)[0]?.label, approvalSpent: decided.approvalSpent };
@@ -695,8 +798,8 @@ function authOrEnvelopeFailure(identity, reason) {
   return closedEnvelopeResult(identity, reason);
 }
 
-async function authenticateAgentAction(identity, action, headers, env, sessionId) {
-  const agentAuth = await verifyAgentSignature({
+function verifyRequestAgent(identity, action, headers, env, sessionId) {
+  return verifyAgentSignature({
     identity,
     action,
     sessionId,
@@ -707,6 +810,10 @@ async function authenticateAgentAction(identity, action, headers, env, sessionId
     seq: Number(headers.get("boundary-agent-seq")),
     env
   });
+}
+
+async function authenticateAgentAction(identity, action, headers, env, sessionId) {
+  const agentAuth = await verifyRequestAgent(identity, action, headers, env, sessionId);
   if (!agentAuth.ok) return agentAuth;
   const nonce = await intentSession(env, sessionId).consumeNonce({ nonce: agentAuth.nonce, timestamp: agentAuth.timestamp });
   return nonce.ok ? agentAuth : { ok: false, reason: nonce.reason };
@@ -759,8 +866,7 @@ async function proxyMcpRequest(request, env, routing = null) {
     redirect: "manual"
   });
 
-  const upstreamResponse = await fetch(upstreamRequest);
-  return withCors(upstreamResponse);
+  return withCors(await (stopEnabled(env) ? env[ADMISSION_HANDOFF](upstreamRequest) : fetch(upstreamRequest)));
 }
 
 function upstreamUrl(env) {

@@ -1,7 +1,7 @@
 import policyData from "../policy/generated/data.json" with { type: "json" };
 import { canonicalize, sha256Hex } from "../intent/canonical.js";
 
-const EGRESS_PROTECTION = { I: 3, II: 2, III: 1 };
+import { EGRESS_PROTECTION, ordinalFor } from "../policy/catalog.js";
 
 export function declaredTransforms(result) {
   return (policyData.remediation?.rules ?? [])
@@ -45,15 +45,15 @@ export function resumeAction(record, condition) {
 function narrows(original, transformed, transform) {
   if (transform.id === "strip_field" || transform.id === "redact_match") return true;
   if (transform.id !== "clamp_tier") return false;
-  const before = EGRESS_PROTECTION[valueAt(original, transform.path)] ?? 0;
-  const after = EGRESS_PROTECTION[valueAt(transformed, transform.path)] ?? 0;
-  return after >= before;
+  const before = ordinalFor(EGRESS_PROTECTION, valueAt(original, transform.path));
+  const after = ordinalFor(EGRESS_PROTECTION, valueAt(transformed, transform.path));
+  return before !== undefined && after !== undefined && after >= before;
 }
 
 function clampTier(action, path, ceiling) {
-  const current = valueAt(action, path);
-  if (!(current in EGRESS_PROTECTION) || !(ceiling in EGRESS_PROTECTION)) return;
-  if (EGRESS_PROTECTION[ceiling] >= EGRESS_PROTECTION[current]) setAt(action, path, ceiling);
+  const current = ordinalFor(EGRESS_PROTECTION, valueAt(action, path));
+  const limit = ordinalFor(EGRESS_PROTECTION, ceiling);
+  if (current !== undefined && limit !== undefined && limit >= current) setAt(action, path, ceiling);
 }
 
 function redactAt(object, path, pattern) {
@@ -63,21 +63,23 @@ function redactAt(object, path, pattern) {
 
 function deleteAt(object, path) {
   const [parent, key] = parentAt(object, path);
-  if (parent && key in parent) delete parent[key];
+  if (parent && Object.hasOwn(parent, key)) delete parent[key];
 }
 
 function setAt(object, path, value) {
   const [parent, key] = parentAt(object, path);
-  if (parent) parent[key] = value;
+  if (!parent) return;
+  if (Object.hasOwn(parent, key)) parent[key] = value;
+  else Object.defineProperty(parent, key, { value, enumerable: true, writable: true, configurable: true });
 }
 
 function valueAt(object, path) {
-  return (path ?? []).reduce((value, key) => value && typeof value === "object" ? value[key] : undefined, object);
+  return (path ?? []).reduce((value, key) => value && typeof value === "object" && Object.hasOwn(value, key) ? value[key] : undefined, object);
 }
 
 function parentAt(object, path) {
   if (!Array.isArray(path) || path.length === 0) return [null, null];
   const key = path.at(-1);
-  const parent = path.slice(0, -1).reduce((value, part) => value && typeof value === "object" ? value[part] : undefined, object);
-  return [parent, key];
+  const parent = valueAt(object, path.slice(0, -1));
+  return [parent && typeof parent === "object" ? parent : null, key];
 }

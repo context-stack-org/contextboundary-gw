@@ -1,6 +1,7 @@
 import { loadPolicy } from "@open-policy-agent/opa-wasm";
 import policyWasm from "./generated/policy.wasm";
 import policyData from "./generated/data.json";
+import { lookupName, ordinalFor } from "./catalog.js";
 
 const CLOSED_CEILING = -1; // Below every effective protection, including zero.
 let policyPromise;
@@ -15,6 +16,7 @@ export async function evaluateBoundary(identityId, action, sessionContext = {}) 
   if (action.type === "session" && identity) return evaluateSession(identityId, action);
 
   const egress = classifyEgress(action);
+  const crossingProtection = crossingCeilingProtection(identity, action.crossing_egress_tier);
   const policy = await getPolicy();
   const started = performance.now();
   const evaluated = policy.evaluate({
@@ -24,8 +26,8 @@ export async function evaluateBoundary(identityId, action, sessionContext = {}) 
       envelope: sessionContext.envelope ?? null,
       session_trace: sessionContext.prior_action_trace ?? []
     },
-    effective_egress_protection: egress.protection,
-    crossing_ceiling_protection: crossingCeilingProtection(identity, action.crossing_egress_tier)
+    effective_egress_protection: egress?.protection ?? 0,
+    crossing_ceiling_protection: egress ? crossingProtection : CLOSED_CEILING
   });
   const engineEvalMs = performance.now() - started;
   const rego = evaluated?.[0]?.result ?? {
@@ -42,19 +44,19 @@ export async function evaluateBoundary(identityId, action, sessionContext = {}) 
     obligations: rego.obligations ?? [],
     obligation: rego.obligations?.[0] ?? null,
     effective_tier: identity?.autonomy_tier ?? null,
-    egress_tier_seen: egress.tier,
-    detector_id: egress.detectorId,
+    egress_tier_seen: egress?.tier ?? null,
+    detector_id: egress?.detectorId ?? null,
     target: rego.target ?? null,
     engine_eval_ms: engineEvalMs
   };
 }
 
 export function identityRecord(identityId) {
-  return policyData.identities[identityId] ?? null;
+  return lookupName(policyData.identities, identityId) ?? null;
 }
 
 export function capabilityRecord(capabilityId) {
-  return policyData.capabilities[capabilityId] ?? null;
+  return lookupName(policyData.capabilities, capabilityId) ?? null;
 }
 
 export async function benchmarkBoundary(iterations) {
@@ -120,10 +122,11 @@ function classifyEgress(action) {
   if (action.type !== "egress") return { protection: 0, tier: null, detectorId: null };
 
   const capability = capabilityRecord(action.capability);
-  const declaredProtection = Math.max(
-    capability?.egress_protection ?? 0,
-    protectionFor(action.payload_egress_tier)
-  );
+  const payloadProtection = action.payload_egress_tier == null ? 0
+    : ordinalFor(policyData.egress_protection, action.payload_egress_tier);
+  if (payloadProtection === undefined) return null;
+  const declaredProtection = Math.max(capability?.egress_protection ?? 0, payloadProtection);
+  if (!Number.isFinite(declaredProtection)) return null;
   const detectorText = extractDetectorText(action.payload);
   let effectiveProtection = declaredProtection;
   let detectorId = null;
@@ -131,7 +134,7 @@ function classifyEgress(action) {
   for (const detector of detectorPatterns) {
     const uncertain = detectorText === null || detectorText.length > detector.pattern_set.max_payload_chars;
     const matched = uncertain || detector.patterns.some((pattern) => pattern.test(detectorText));
-    if (matched && detector.min_protection > effectiveProtection) {
+    if (matched && Number.isInteger(detector.min_protection) && detector.min_protection > effectiveProtection) {
       effectiveProtection = detector.min_protection;
       detectorId = detector.id;
     }
@@ -163,18 +166,11 @@ function extractDetectorText(payload) {
 }
 
 function crossingCeilingProtection(identity, requestedTier) {
-  if (typeof identity?.endpoint !== "string") return CLOSED_CEILING;
-  const endpoint = policyData.endpoints[identity.endpoint];
-  const policyCeiling = endpoint?.zone_protection ?? CLOSED_CEILING;
+  const endpoint = lookupName(policyData.endpoints, identity?.endpoint);
+  const policyCeiling = Number.isInteger(endpoint?.zone_protection) ? endpoint.zone_protection : CLOSED_CEILING;
   if (requestedTier == null) return policyCeiling;
-  const requestedProtection = typeof requestedTier === "string" && Object.hasOwn(policyData.egress_protection, requestedTier)
-    ? protectionFor(requestedTier)
-    : CLOSED_CEILING;
+  const requestedProtection = ordinalFor(policyData.egress_protection, requestedTier) ?? CLOSED_CEILING;
   return Math.min(policyCeiling, requestedProtection);
-}
-
-function protectionFor(tier) {
-  return policyData.egress_protection[tier] ?? 0;
 }
 
 function tierForProtection(protection) {

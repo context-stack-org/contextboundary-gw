@@ -1,11 +1,12 @@
 {
   "name": "contextboundary-gw",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "private": true,
   "type": "module",
   "description": "ContextBoundary MCP gateway with compiled policy enforcement.",
   "license": "Apache-2.0",
   "scripts": {
+    "check:release": "node scripts/check-release-version.mjs --release",
     "compile:policy": "node scripts/compile-policy.mjs",
     "dev": "npx wrangler dev",
     "test": "node test/conformance/run.mjs",
@@ -13,7 +14,7 @@
     "test:session-rules": "node test/conformance/session.mjs",
     "test:interception": "node test/interception/run.mjs",
     "test:receipts": "node test/receipts/run.mjs",
-    "test:intent-envelope": "node test/intent-envelope/run.mjs",
+    "test:intent-envelope": "node test/intent-envelope/run.mjs && node test/intent-envelope/egress.mjs && node --test test/spec-repairs/run.mjs",
     "test:r6": "node test/r6/run.mjs",
     "test:r4": "node test/r4/run.mjs",
     "test:r8": "node test/r8/run.mjs",
@@ -30,6 +31,8 @@
     "demo:subject-rules": "node test/subjects/run.mjs --demo",
     "test:step-compiler": "node test/step-approvals/compiler.mjs",
     "test:step-approvals": "node test/step-approvals/compiler.mjs && node test/step-approvals/run.mjs",
+    "test:example": "node --test test/examples/ams-ticket-change.mjs",
+    "test:stop": "node test/stop/run.mjs",
     "test:step-guards": "node test/step-approvals/guards.mjs",
     "demo:step-approvals": "node test/step-approvals/run.mjs --demo"
   },

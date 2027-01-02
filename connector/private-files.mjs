@@ -12,7 +12,7 @@ async function outsideRepo(path) {
   const base = await realpath(dirname(full));
   const location = relative(await realpath(workspace), base);
   if (location !== ".." && !location.startsWith(".." + sep) && !isAbsolute(location))
-    throw new Error("Use a private directory outside the checkout.");
+    throw new Error("Use a private directory outside both the checkout and its parent folder.");
   return resolve(base, basename(full));
 }
 
@@ -27,10 +27,10 @@ export async function makePrivateDirectory(path) {
   await mkdir(full, { mode: 0o700 });
   if (process.platform === "win32") {
     await windowsPathCommand(full, "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User;" +
-      "$a=[IO.Directory]::GetAccessControl($p);$a.SetAccessRuleProtection($true,$false);" +
-      "foreach($r in @($a.Access)){$a.RemoveAccessRuleSpecific($r)};" +
-      "$r=[Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit, ObjectInherit','None','Allow');" +
-      "$a.AddAccessRule($r);[IO.Directory]::SetAccessControl($p,$a)");
+      "$section=[Security.AccessControl.AccessControlSections]::Access;" +
+      "$a=[IO.Directory]::GetAccessControl($p,$section);" +
+      "$a.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;' + $sid.Value + ')',$section);" +
+      "[IO.Directory]::SetAccessControl($p,$a)");
   } else await chmod(full, 0o700);
   return full;
 }
@@ -48,7 +48,13 @@ export async function privateJson(path) {
   } else if (info.uid !== process.getuid() || info.mode & 0o077) {
     throw new Error("Private file access is too broad.");
   }
-  return JSON.parse(await readFile(full, "utf8"));
+  return readJson(full);
+}
+
+export async function readJson(path) {
+  const bytes = await readFile(path);
+  const utf16 = bytes[0] === 255 && bytes[1] === 254;
+  return JSON.parse(bytes.toString(utf16 ? "utf16le" : "utf8").replace(/^\uFEFF/u, ""));
 }
 
 export function writePrivate(path, data) {

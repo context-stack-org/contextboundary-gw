@@ -3,7 +3,12 @@ main = "src/worker.js"
 compatibility_date = "2026-07-08"
 workers_dev = true
 
+# To enable the emergency stop, uncomment the settings, binding and migration, then supply an installation ID, the agent-to-solution map and enrolled operator public keys for the selected environment.
 [vars]
+# BOUNDARY_STOP_ENABLED = "true"
+# BOUNDARY_STOP_INSTALLATION = "replace-with-installation-id"
+# BOUNDARY_STOP_SOLUTIONS = '{}'
+# BOUNDARY_STOP_KEYS = '{}'
 UPSTREAM_MCP_URL = "https://mcp.context-stack.org/mcp"
 
 [[analytics_engine_datasets]]
@@ -26,11 +31,23 @@ new_sqlite_classes = ["IntentSession"]
 tag = "v2"
 new_sqlite_classes = ["IntentSubject"]
 
+# [[durable_objects.bindings]]
+# name = "BOUNDARY_STOP"
+# class_name = "StopCoordinator"
+
+# [[migrations]]
+# tag = "v3"
+# new_sqlite_classes = ["StopCoordinator"]
+
 [env.staging]
 name = "contextboundary-gw-staging"
 workers_dev = true
 
 [env.staging.vars]
+# BOUNDARY_STOP_ENABLED = "true"
+# BOUNDARY_STOP_INSTALLATION = "replace-with-staging-installation-id"
+# BOUNDARY_STOP_SOLUTIONS = '{}'
+# BOUNDARY_STOP_KEYS = '{}'
 UPSTREAM_MCP_URL = "https://mcp.context-stack.org/mcp"
 
 [[env.staging.durable_objects.bindings]]
@@ -40,6 +57,10 @@ class_name = "IntentSession"
 [[env.staging.durable_objects.bindings]]
 name = "INTENT_SUBJECTS"
 class_name = "IntentSubject"
+
+# [[env.staging.durable_objects.bindings]]
+# name = "BOUNDARY_STOP"
+# class_name = "StopCoordinator"
 
 [[env.staging.analytics_engine_datasets]]
 binding = "AUDIT"

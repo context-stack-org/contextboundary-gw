@@ -10,6 +10,7 @@ const invalidSessionCodes = [
 const checkTarget = "The call may have run. Check the target system before trying again.";
 export const unreadableAnswer = "The tool's answer was unreadable or incomplete. " + checkTarget;
 export const toolServerError = "The tool server reported an error. " + checkTarget;
+const endpointScope = "The job card does not list this agent’s endpoint. Ask the session owner to add it.";
 const withheldAnswer = "The tool answered, but the answer contains information that policy does not allow out. " + checkTarget;
 
 export const reasons = Object.freeze({
@@ -17,6 +18,9 @@ export const reasons = Object.freeze({
   identity_unverified: authentication,
   replay_detected: authentication,
   unbound_identity: authentication,
+  gateway_unavailable: "The gateway cannot take this request. Ask the session owner to check access.",
+  admission_expired: "The admission expired. Nothing was sent.",
+  job_closed: "The gateway cannot take this request. Ask the session owner to check access.",
   "invalid_envelope:owner_proof_invalid": authentication,
   "invalid_envelope:owner_proof_unavailable": authentication,
   export_refused: authentication,
@@ -29,7 +33,7 @@ export const reasons = Object.freeze({
   "envelope_violation:budget": "The session has reached its action limit. Ask the session owner what to do next.",
   "envelope_violation:capability": "The session does not cover this tool. Ask the session owner to check the task scope.",
   "envelope_violation:source": "The session does not cover this tool's source. Ask the session owner to check the task scope.",
-  "envelope_violation:endpoint": "The session does not cover this destination. Ask the session owner which destination to use.",
+  "envelope_violation:endpoint": endpointScope,
   "envelope_violation:egress": "The session does not permit this information to leave. Ask the session owner for an approved route.",
   "envelope_violation:autonomy": "The request exceeds the session's authority. Ask the session owner to review the task.",
   session_sequence: "This call was stopped and not sent because of an earlier tool call in this session. Ask the session owner to check the request.",
@@ -67,6 +71,8 @@ export function explain(result, policy, stage) {
   let text = known ? reasons[code] : result.decision === "defer"
     && policy.remediation?.defer_rules?.some(rule => rule.id === code) ? reasons.deferred : fallback;
   if (stage === "unreadable-answer") return { code, text: unreadableAnswer };
+  if (stage === "withheld-answer" && code === "envelope_violation:endpoint")
+    return { code, text: "The tool answered, but its answer was withheld. " + endpointScope + " " + checkTarget };
   if (stage === "withheld-answer") return {
     code, text: code === "egress_violation" ? withheldAnswer : "The tool answered, but policy blocked the answer. " + checkTarget
   };

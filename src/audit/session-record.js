@@ -1,3 +1,4 @@
+import { lookupName } from "../policy/catalog.js";
 import { canonicalize, hmacSha256Hex, sha256Hex } from "../intent/canonical.js";
 import { signGatewaySeal, verifyGatewaySeal } from "../identity/gateway-key.js";
 import { APPROVAL_DECIDE, approvalKey, boundTo, matchesApprovedEvent, verifyStatement } from "./approval-proof.js";
@@ -35,10 +36,30 @@ export async function appendInTransaction(txn, input) {
   return { index: entry.index, hash: entry.hash };
 }
 
+export async function appendUnsent(storage, authorisation) {
+  return storage.transaction(async txn => {
+    const parent = await txn.get(entryKey(authorisation.index));
+    if (parent?.kind !== "authorisation" || parent.hash !== authorisation.hash) throw new Error("Missing authorisation");
+    const cancellation = "proof:unsent:" + parent.index;
+    if (await txn.get(cancellation)) return;
+    const approval = parent.receipt.events[1].approval;
+    if (approval) {
+      const key = "approval:request:" + approval.request_id;
+      const row = await txn.get(key);
+      if (!row?.used) throw new Error("Approval use is missing");
+      await txn.put(key, { ...row, used: false });
+    }
+    await appendInTransaction(txn, { kind: "not-dispatched", authorisation_index: parent.index,
+      authorisation_hash: parent.hash, reason: "admission_expired" });
+    await txn.put(cancellation, true);
+  });
+}
+
 export async function readExport(storage, request) {
   return storage.transaction(async txn => {
     if (!freshExport(request)) return null;
     const state = await txn.get("state");
+    const stopped = await txn.get("emergency_stop");
     const head = await txn.get("proof:head");
     if (!head) return null;
     const first = await txn.get(entryKey(0));
@@ -55,7 +76,8 @@ export async function readExport(storage, request) {
       version: entries.some(entry => entry.request_id || entry.kind === "approval-decision") ? APPROVAL_VERSION : VERSION, session_id: request.session_id, accountable_owner: owner,
       exported_at: new Date().toISOString(),
       status: "up to this point",
-      session_state: !state ? "unopened" : Date.now() < Date.parse(state.envelope.limits.expires_at) ? "active" : "expired",
+      session_state: stopped ? "stopped" : !state ? "unopened" : Date.now() < Date.parse(state.envelope.limits.expires_at) ? "active" : "expired",
+      ...(stopped ? { emergency_stop: { generation: stopped.generation, stopped_at: stopped.stopped_at ?? null } } : {}),
       entry_count: head.count, final_hash: head.hash, entries
     };
   });
@@ -72,7 +94,7 @@ export async function verifyExport(record, keys) {
   if (!record || typeof record !== "object") return failure("Missing record.");
   const { entries, signature, ...header } = record;
   if (![VERSION, APPROVAL_VERSION].includes(header.version) || !Array.isArray(entries)) return failure("Unsupported record format.");
-  const publicKey = Object.hasOwn(keys?.gateway_keys ?? {}, header.gateway_key_id) && keys.gateway_keys[header.gateway_key_id];
+  const publicKey = lookupName(keys?.gateway_keys, header.gateway_key_id);
   if (!publicKey || !await verifyGatewaySeal(publicKey, header, signature)) return failure("Record header signature is invalid.");
   if (entries.length !== header.entry_count) return failure("Entry count differs from the signed header.");
   const unknown = new Map();
@@ -96,6 +118,16 @@ export async function verifyExport(record, keys) {
         return failure("Approval decision does not follow its recorded hold.");
       if (!approver || !await verifyStatement(statement, approver)) return failure("Approver key or signature is invalid.");
       decisions.set(statement.request_id, statement);
+      previous = hash;
+      continue;
+    }
+    if (body.kind === "not-dispatched") {
+      if (body.reason !== "admission_expired" || !unknown.has(body.authorisation_index)
+        || unknown.get(body.authorisation_index) !== body.authorisation_hash)
+        return failure("Unsent decision does not match a preceding authorisation.");
+      const id = entries[body.authorisation_index].receipt.events[1].approval?.request_id;
+      if (id) uses.delete(id);
+      unknown.delete(body.authorisation_index);
       previous = hash;
       continue;
     }

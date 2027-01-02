@@ -1,3 +1,4 @@
+import { lookupName } from "../policy/catalog.js";
 import { canonicalize, sha256Hex } from "../intent/canonical.js";
 
 const encoder = new TextEncoder();
@@ -31,13 +32,13 @@ export async function verifyAgentSignature({ identity, action, sessionId, keyId,
 }
 
 export function findAgentKey(identity, keyId, env) {
-  const configured = configuredKeys(env)?.[identity.id];
+  const configured = lookupName(configuredKeys(env), identity.id);
   const keys = Array.isArray(configured) ? configured : identity.agent_keys;
   return Array.isArray(keys) ? keys.find((key) => key?.key_id === keyId && isEd25519PublicJwk(key.public_jwk)) ?? null : null;
 }
 
 export async function verifyAgentReceiptEvent(event, agentKeys) {
-  const keys = agentKeys?.[event?.agent_id];
+  const keys = lookupName(agentKeys, event?.agent_id);
   const key = Array.isArray(keys) ? keys.find((candidate) => candidate?.key_id === event.agent_key_id && isEd25519PublicJwk(candidate.public_jwk)) : null;
   if (!key) return { ok: false, code: "unknown_key_id" };
   try {

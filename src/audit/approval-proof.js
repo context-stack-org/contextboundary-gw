@@ -1,3 +1,4 @@
+import { lookupName } from "../policy/catalog.js";
 import { canonicalize } from "../intent/canonical.js";
 import { fromBase64Url, toBase64Url } from "../identity/signatures.js";
 import { verifyGatewaySeal } from "../identity/gateway-key.js";
@@ -19,8 +20,9 @@ function canonicalKey(value) {
 }
 
 export function approvalKey(registry, role, id) {
-  if (!registry || !Object.hasOwn(registry, role) || !Array.isArray(registry[role])) return null;
-  const entries = registry[role].filter(entry => entry?.key_id === id);
+  const registered = lookupName(registry, role);
+  if (!Array.isArray(registered)) return null;
+  const entries = registered.filter(entry => entry?.key_id === id);
   const key = entries.length === 1 ? entries[0].public_jwk : null;
   return key?.kty === "OKP" && key.crv === "Ed25519" && typeof key.x === "string" && canonicalKey(key.x) === key.x && !Object.hasOwn(key, "d") ? key : null;
 }

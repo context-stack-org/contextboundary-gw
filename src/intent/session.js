@@ -1,7 +1,8 @@
+import { lookupName } from "../policy/catalog.js";
 import { DurableObject } from "cloudflare:workers";
 import { openDeferred, sealDeferred } from "./deferred-target.js";
 import { checkCardTarget, freezeTargets } from "./targets.js";
-import { appendEntry, readExport } from "../audit/session-record.js";
+import { appendEntry, appendUnsent, readExport } from "../audit/session-record.js";
 import { approvalFor, approverAccess, recordHold } from "./approvals.js";
 import { keyForGateway } from "../audit/approval-proof.js";
 import { policyArtifactHash } from "../audit/receipts.js";
@@ -13,6 +14,7 @@ import { findSubjectTrigger } from "./subject-ledger.js";
 import { namedSubjects } from "./subject-values.js";
 import { canonicalize, sha256Hex } from "./canonical.js";
 import {
+  allowsEgressEndpoint,
   driftReviewThreshold,
   evaluateIntentEnvelope,
   safeTraceAction,
@@ -20,8 +22,39 @@ import {
 } from "./envelope.js";
 
 export class IntentSession extends DurableObject {
+  async closeForStop(generation, unsentTickets = []) {
+    return this.ctx.storage.transaction(async txn => {
+      const existing = await txn.get("emergency_stop");
+      if (existing) return existing;
+      const opened = !!await txn.get("state");
+      const unsent = new Set(unsentTickets);
+      let approvals = 0;
+      for (const [key, row] of await txn.list({ prefix: "approval:request:" })) {
+        if (row.closed_by_stop || row.statement?.decision === "decline"
+          || (row.used && !unsent.has(row.admission_ticket))
+          || (!unsent.has(row.admission_ticket) && row.statement && Date.parse(row.statement.end_time) <= Date.now())) continue;
+        await txn.put(key, { ...row, closed_by_stop: generation });
+        approvals += 1;
+      }
+      const deferred = await txn.get("deferred");
+      if (deferred) {
+        for (const [key, row] of Object.entries(deferred)) {
+          if (row.status === "pending") deferred[key] = { ...row, status: "stopped" };
+        }
+        await txn.put("deferred", deferred);
+      }
+      const result = { generation, opened, approvals, stopped_at: new Date().toISOString() };
+      await txn.put("emergency_stop", result);
+      return result;
+    });
+  }
+
   async appendProof(entry) {
     return appendEntry(this.ctx.storage, entry);
+  }
+
+  async recordUnsent(authorisation) {
+    return appendUnsent(this.ctx.storage, authorisation);
   }
 
   async exportProof(request) {
@@ -38,7 +71,7 @@ export class IntentSession extends DurableObject {
     return { ok: true };
   }
 
-  async start({ identity, sessionId, envelope }) {
+  async start({ identity, sessionId, envelope, openingTicket }) {
     const existing = await this.ctx.storage.get("state");
     if (existing) return { ok: false, reason: "session_already_frozen" };
 
@@ -49,42 +82,61 @@ export class IntentSession extends DurableObject {
     if (card.reason) return { ok: false, reason: card.reason };
     const state = {
       envelope: validation.envelope,
+      ...(openingTicket ? { openingTicket } : {}),
       envelope_hash: validation.envelope.envelope_hash,
       ...(card.targets ? { targets: card.targets } : {}),
       prior_action_trace: [],
       envelope_drift_count: 0,
       envelope_drift_review: false
     };
-    await this.ctx.storage.put("state", state);
-    return { ok: true, ...snapshot(state) };
+    return this.ctx.storage.transaction(async txn => {
+      if (await txn.get("emergency_stop")) return { ok: false, reason: "job_closed" };
+      if (await txn.get("state")) return { ok: false, reason: "session_already_frozen" };
+      await txn.put("state", state);
+      return { ok: true, ...snapshot(state) };
+    });
+  }
+
+  async abortOpening(ticket) {
+    await this.ctx.storage.transaction(async txn => {
+      const state = await txn.get("state");
+      if (state?.openingTicket === ticket) await txn.delete("state");
+    });
   }
 
   async approvalAccess({ statement, sessionId, receivedAt }) {
     const hash = await policyArtifactHash(policyData);
-    return this.ctx.storage.transaction(txn =>
-      approverAccess(txn, statement, sessionId, receivedAt, this.env, policyData, hash, matchesFor));
+    return this.ctx.storage.transaction(async txn => {
+      if (await txn.get("emergency_stop")) return null;
+      return approverAccess(txn, statement, sessionId, receivedAt, this.env, policyData, hash, matchesFor);
+    });
   }
 
   async recordApprovalHold({ request, receipt }) {
     const hash = await policyArtifactHash(policyData);
     return this.ctx.storage.transaction(async txn => {
+      if (await txn.get("emergency_stop")) return { request: null, waiting: false };
       const state = await txn.get("state");
       return recordHold(txn, request, receipt, hash, tool => matchesFor(state, tool));
     });
   }
 
-  async decide({ identityId, action, toolSession, subject }) {
+  async decide({ identityId, action, toolSession, subject, admissionTicket }) {
     return this.ctx.storage.transaction(async (txn) => {
+      if (await txn.get("emergency_stop")) return { ok: false, reason: "job_closed" };
       const state = await txn.get("state");
       if (!state?.envelope) return { ok: false, reason: "no_envelope" };
       const evaluated = await evaluateAction(state, identityId, action, {
         subject: subject ?? requireSubject(action), targetKey: this.env.BOUNDARY_SUBJECT_KEY
       });
+      const endpointAllowed = !toolSession
+        || allowsEgressEndpoint(state.envelope.authorized, identityRecord(identityId)?.endpoint);
       if (toolSession && evaluated.matches && evaluated.result.decision === "step_up") {
         const policy_hash = await policyArtifactHash(policyData);
-        const { approval, approvalDecidedAt, declined } = await approvalFor(txn,
-          { session_id: toolSession, agent_id: identityId, policy_hash }, action,
+        const { approval, approvalDecidedAt, declined, endpointBlocked } = await approvalFor(txn,
+          { session_id: toolSession, agent_id: identityId, policy_hash, admissionTicket, endpointAllowed }, action,
           deferredCondition(action) ? { ...evaluated, ordinary: null } : evaluated, this.env, policyData);
+        if (endpointBlocked) return recordEndpointRefusal(txn, state, action, evaluated.ordinary);
         if (approval) {
           const reason = evaluated.matches.some(match => !match.subject && !match.step)
             ? "session_sequence_approved" : evaluated.matches.some(match => match.subject)
@@ -97,7 +149,7 @@ export class IntentSession extends DurableObject {
           && evaluated.matches.every(({ rule }) => rule.approvable === true)) {
           const role = evaluated.result.obligation.approver_role;
           let entries;
-          try { entries = JSON.parse(this.env.BOUNDARY_APPROVER_KEYS ?? "{}")[role]; } catch {}
+          try { entries = lookupName(JSON.parse(this.env.BOUNDARY_APPROVER_KEYS ?? "{}"), role); } catch {}
           if (Array.isArray(entries) && entries.some(entry => keyForGateway(this.env, policyData, role, entry?.key_id)))
             evaluated.approvalHold = {
               policy_hash, rules: evaluated.matches.map(({ rule }) => rule.id),
@@ -108,6 +160,8 @@ export class IntentSession extends DurableObject {
 
         }
       }
+      if (!endpointAllowed && ["allow", "modify"].includes(evaluated.result.decision))
+        return recordEndpointRefusal(txn, state, action, evaluated.result);
       const rule = evaluated.result.decision === "allow" && !evaluated.result.approval ? deferredCondition(action) : null;
       if (rule) {
         const token = crypto.randomUUID();
@@ -132,7 +186,7 @@ export class IntentSession extends DurableObject {
 
   async readDeferred({ resumeToken, identityId, condition }) {
     const records = (await this.ctx.storage.get("deferred")) ?? {};
-    let record = records[resumeToken];
+    let record = lookupName(records, resumeToken);
     if (record?.status !== "pending" || record.identity_id !== identityId) return null;
     const state = await this.ctx.storage.get("state");
     try {
@@ -146,10 +200,11 @@ export class IntentSession extends DurableObject {
 
   async resume({ resumeToken, identityId, condition, subject }) {
     return this.ctx.storage.transaction(async (txn) => {
+      if (await txn.get("emergency_stop")) return { ok: false, reason: "job_closed" };
       const state = await txn.get("state");
       if (!state?.envelope) return { ok: false, reason: "deferred_record_unavailable" };
       const deferred = (await txn.get("deferred")) ?? {};
-      const record = deferred[resumeToken];
+      const record = lookupName(deferred, resumeToken);
       if (record?.status !== "pending" || record.identity_id !== identityId)
         return { ok: false, reason: "deferred_record_unavailable" };
 
@@ -196,7 +251,7 @@ async function evaluateAction(state, identityId, action, { remediate = true, sub
     const evaluated = evaluateIntentEnvelope({
       envelope: current.envelope, priorActionTrace: current.prior_action_trace, action: candidate,
       baseResult: await evaluateBoundary(identityId, candidate, current), capability: capabilityRecord(candidate.capability),
-      now: subject?.decidedAt
+      identity: identityRecord(identityId), now: subject?.decidedAt
     });
     if (!evaluated.result.in_envelope) return evaluated;
     const target = await checkCardTarget(current, candidate, originalAction ?? (candidate === action ? null : action),
@@ -335,6 +390,14 @@ function matchSessionRule(rules, trace, capability) {
   const matches = collectSessionRules(rules, trace, capability);
   const match = matches.find(({ rule }) => rule.outcome === "deny") ?? matches[0];
   return match ? { ...match, matches } : null;
+}
+
+function recordEndpointRefusal(txn, state, action, base) {
+  return recordDecision(txn, state, action, {
+    result: { ...base, decision: "deny", rule_id: "R3", reason: "envelope_violation:endpoint",
+      in_envelope: false, envelope_failing_dimension: "endpoint", obligation: null, obligations: [] },
+    traceEventType: "invoke", drift: true
+  });
 }
 
 async function recordDecision(txn, state, action, evaluated) {

@@ -4,7 +4,7 @@ A runnable demonstration of an AMS agent's actions on ticket **INC-42137** ("rot
 
 **"I can run this, inspect the decision, and understand why the action was allowed or denied."** That is the point of this example.
 
-> **Honest state (v1.1, done-undeployed).** The repository implements the R1-R6 governance path, including deterministic MODIFY and DEFER outcomes, R6 signatures, Ed25519 receipt seals, and an R8 OpenTelemetry mirror. A live deployment still requires Kannan to configure the production Worker secrets and trusted public-key registry; no production private key is in this repository.
+> **Honest state (v1.1, done-undeployed).** The repository implements the R1-R6 governance path, including deterministic MODIFY and DEFER outcomes, R6 signatures, Ed25519 receipt seals, and an R8 OpenTelemetry mirror. A live deployment still requires the operator to configure the production Worker secrets and trusted public-key registry; no production private key is in this repository.
 
 ## What it demonstrates
 
@@ -29,9 +29,11 @@ npm ci
 node examples/ams-ticket-change/run-local.mjs
 ```
 
-`run-local.mjs` starts `npx wrangler dev --local --port 8787`, then runs `demo.mjs` with no `--target` argument. It generates an agent keypair, a gateway signing keypair, and the owner-bootstrap value only in memory for this local run. They are obvious local test values, never production secrets, and are not written or committed. The three demonstrated `boundary/evaluate` paths are handled by the gateway itself, so this run needs no upstream MCP server.
+`run-local.mjs` starts Wrangler locally on a free loopback port and runs the three `boundary/evaluate` flows without an upstream MCP server. It generates disposable signing keys and uses a local test bootstrap value. The launcher stamps the demo’s in-memory context fixture with the current date and prints the timestamp and 72-hour limit. The freshness gate still checks the age before the first boundary request. The sample file keeps its original validation timestamp.
 
-The output shows the three outcomes and `[VERIFY]` lines for the session and each flow. With `--save-receipts`, the launcher writes complete receipt documents plus a public-key bundle to a temporary directory and prints the exact `node audit/verify-receipt.mjs ... --public-keys ...` commands for independent verification.
+Use `node examples/ams-ticket-change/run-local.mjs --stale` to see the freshness gate stop the run. Use `--context-date 2028-01-02T12:00:00Z` to exercise the same example with a different fixture clock. That option applies only to the local context fixture. Signatures and session expiry use the real clock.
+
+The output shows the three outcomes and `[VERIFY]` lines for the session and each flow. The launcher saves the receipts and public keys to a temporary directory and prints commands for independent verification.
 
 The agent signer and the gateway have distinct key responsibilities:
 
@@ -45,9 +47,9 @@ To point the demo at an operator-configured gateway, provide a matching register
 BOUNDARY_OWNER_BOOTSTRAP_KEY=<operator-supplied-value> node examples/ams-ticket-change/demo.mjs --target https://<your-gateway>/mcp --save-receipts
 ```
 
-The configured public agent key must match the demo agent key. Production setup remains intentionally pending the Worker-secret and trusted-registry configuration.
+The configured public agent key must match the demo agent key. Before an operator-configured run, set `last_validated` in the manifest to the time the context was actually validated. That run uses the manifest timestamp as supplied.
 
-Flags: `--stale` simulates expired context (the ContextOps gate blocks and the boundary is never consulted); `--save-receipts` writes the receipt chains to `receipts/`.
+When running `demo.mjs` directly, `--save-receipts` writes the receipt chains to `receipts/`.
 
 Expected governed decisions:
 
@@ -80,7 +82,7 @@ This gateway is an **AARM-aligned, Core-partial, strict-determinism profile**:
 
 ## Current limitations
 
-- **Deployment remains pending.** Kannan must configure the production `GATEWAY_ED25519_PRIVATE_JWK` Worker secret and the trusted public agent-key registry. Missing key material fails closed; no private key is stored in this repository.
+- **Deployment remains pending.** The operator must configure the production `GATEWAY_ED25519_PRIVATE_JWK` Worker secret and the trusted public agent-key registry. Missing key material fails closed; no private key is stored in this repository.
 - **Intent scope is deterministic, not semantic.** The gateway blocks capabilities, sources, endpoints, egress, autonomy, budget, and expiry outside the frozen envelope. It deliberately does not infer semantic drift within an authorized set.
 - **R6 scope is agent-key identity, not human identity.** Human or organization federation is a later concern.
 - **R8 is a non-authoritative mirror.** The OTLP/HTTP binding exports receipt metadata only; the JSONL/receipt record remains the system of record, and export failure never blocks a decision.

@@ -347,7 +347,7 @@ async function startSession(url, identity, sessionId) {
       capabilities: ["triage-alert", "apply-change", "read-secrets"],
       sources: ["mcp:self", "mcp:vendor"],
       endpoints: ["primary", "secondary", "loose", "primary-loose-only"],
-      egress_tier_ceiling: "III",
+      egress_tier_ceiling: "I",
       autonomy_tier_ceiling: identity.autonomy_tier
     },
     limits: { max_actions: 100, expires_at: new Date(Date.now() + 300_000).toISOString() }

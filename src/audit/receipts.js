@@ -1,3 +1,4 @@
+import { lookupName } from "../policy/catalog.js";
 import { approvalKey, matchesApprovedEvent, verifyStatement } from "./approval-proof.js";
 import { canonicalize, hashIntentEnvelope, safeIntentEnvelope, sha256Hex } from "../intent/canonical.js";
 import { actionCommitment, verifyAgentReceiptEvent } from "../identity/signatures.js";
@@ -69,7 +70,7 @@ export async function createSealedReceipt({ sessionId = crypto.randomUUID(), ide
   if (result.envelope_amendment_required) {
     intermediate.push(await hashEvent({
       ...base, span_id: crypto.randomUUID(), seq: intermediate.length, event_type: "envelope.amend", prev_hash: intermediate.at(-1).event_hash, parent_span_id: sessionSpanId,
-      action: { type: "envelope.amend" }, decision: "approve", rule_id: "R3", reason: "envelope_amendment_required",
+      action: { type: "envelope.amend" }, decision: "step_up", rule_id: "R3", reason: "envelope_amendment_required",
       egress_tier_seen: null, detector_id: null, obligation: result.obligation ?? null, replay_inputs: {},
       old_envelope_hash: envelopeContext?.envelope_hash ?? null, new_envelope_hash: null, amendment_status: "approval_required"
     }));
@@ -141,7 +142,7 @@ export async function verifyReceipt(receipt, publicKeys) {
   const seal = events.at(-1);
   if (seal.event_type !== "session.seal" || !seal.retention?.expires_at || seal.seal_alg !== "ed25519" || !seal.gateway_key_id || !seal.seal_sig) return invalid("seal_sig_invalid", "terminal Ed25519 seal is incomplete");
   if (seal.event_count !== events.length - 1 || seal.sealed_final_hash !== events.at(-2).event_hash) return invalid("seal_sig_invalid", "seal count or final hash does not match");
-  const gatewayPublicKey = publicKeys?.gateway_keys?.[seal.gateway_key_id];
+  const gatewayPublicKey = lookupName(publicKeys?.gateway_keys, seal.gateway_key_id);
   if (!gatewayPublicKey || !(await verifyGatewaySeal(gatewayPublicKey, withoutHashAndSignature(seal), seal.seal_sig))) return invalid("seal_sig_invalid", "gateway Ed25519 seal does not verify");
   return { valid: true, code: "intact", event_count: events.length, events: verifiedEvents };
 }
